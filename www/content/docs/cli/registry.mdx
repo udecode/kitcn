@@ -99,7 +99,7 @@ This path detects the current app, keeps the existing shell, and patches the
 kitcn baseline into the right root. If the current directory is not a
 supported app, `init` fails fast instead of guessing.
 
-When an existing app keeps its functions directly in `convex/`, KitCN names
+When an existing app keeps its functions directly in `convex/`, kitcn names
 the generated env helper `getEnv.ts` so Convex can load it. If a configured
 helper has an invalid module name, rename it and update `paths.env` and
 its imports before retrying.
@@ -118,8 +118,8 @@ It does not pretend to own your whole application.
 
 ### Backend bootstrap
 
-By default, KitCN runs `convex init` before generating bindings. With
-`kitcn init --yes --env-file .env.work`, KitCN generates bindings against
+By default, kitcn runs `convex init` before generating bindings. With
+`kitcn init --yes --env-file .env.work`, kitcn generates bindings against
 the existing deployment selected by the file. Explicit targeting preserves
 the default deployment settings and uses read-only native codegen.
 

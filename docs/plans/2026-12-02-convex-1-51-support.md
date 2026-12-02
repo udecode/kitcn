@@ -7,7 +7,7 @@ Playbook: build
 
 ### What will change?
 
-New KitCN apps use Convex 1.51.0. Existing apps can use either new stable minor with kitcn and @kitcn/resend. KitCN dev, init and codegen use the deployment selected by an explicit environment file.
+New kitcn apps use Convex 1.51.0. Existing apps can use either new stable minor with kitcn and @kitcn/resend. kitcn dev, init and codegen use the deployment selected by an explicit environment file.
 
 ### What could go wrong?
 
@@ -15,7 +15,7 @@ An internal CLI command can use a different Convex account from the main dev pro
 
 ## Teach
 
-KitCN pins the Convex SDK for new apps. Its packages declare a wider peer range so existing apps can upgrade on their own schedule. Both published packages previously excluded Convex 1.50 and 1.51.
+kitcn pins the Convex SDK for new apps. Its packages declare a wider peer range so existing apps can upgrade on their own schedule. Both published packages previously excluded Convex 1.50 and 1.51.
 
 Convex 1.50 added account selection to its CLI. A shell account takes precedence over an account in the selected file. The main dev command and its supporting commands need the same account and deployment. Standalone codegen generates types for the selected deployment.
 
@@ -23,11 +23,11 @@ Convex 1.50 added account selection to its CLI. A shell account takes precedence
 
 The npm registry lists two stable releases and one prerelease after 1.49.0 through 1.51.0. The official package changelog and Ship agree on the stable releases. The prerelease comparison uses the TypeScript sources in the published npm tarballs.
 
-| Release | Source changes | KitCN impact |
+| Release | Source changes | kitcn impact |
 | --- | --- | --- |
-| [1.50.0](https://ship.convex.dev/changelog/convex-1-50-0) | Added account aliases and owner-only credential files. Exports can stay on the server. One-shot dev commands now propagate child failures and clean up local backends. Nested component codegen resolves imports from the containing component. JWT signing requires an audience. A scheduled mutation that cancels itself fails and an uncaught error rolls back its writes. | KitCN now passes the file through dev startup. The previous preflight dropped its account. KitCN forwards scheduler cancellation to Convex, and its migration cancellation records a request on the migration row. There are no KitCN calls to `ctx.auth.signJwt`. [Source comparison](https://github.com/convex/convex-backend/compare/8a68c036295e...b556136b92dd) |
+| [1.50.0](https://ship.convex.dev/changelog/convex-1-50-0) | Added account aliases and owner-only credential files. Exports can stay on the server. One-shot dev commands now propagate child failures and clean up local backends. Nested component codegen resolves imports from the containing component. JWT signing requires an audience. A scheduled mutation that cancels itself fails and an uncaught error rolls back its writes. | kitcn now passes the file through dev startup. The previous preflight dropped its account. kitcn forwards scheduler cancellation to Convex, and its migration cancellation records a request on the migration row. There are no kitcn calls to `ctx.auth.signJwt`. [Source comparison](https://github.com/convex/convex-backend/compare/8a68c036295e...b556136b92dd) |
 | [1.51.0-alpha.0](https://www.npmjs.com/package/convex/v/1.51.0-alpha.0) | The CLI reads and pushes `node.defaultMemoryMb`, removes skills marked as deleted by the upstream catalog, and shows deployment class in help. | These operations belong to Convex. Scaffold installation targets the stable release. |
-| [1.51.0](https://ship.convex.dev/changelog/convex-1-51-0) | Node actions support 2048 MiB with a 512 MiB default. The final package adds export timestamp validation and internal component initialization and argument serialization. | Apps can opt into the upstream memory setting. KitCN retains the upstream default and uses the public component API. [Source comparison](https://github.com/convex/convex-backend/compare/b556136b92dd...c491ca3eaa75) |
+| [1.51.0](https://ship.convex.dev/changelog/convex-1-51-0) | Node actions support 2048 MiB with a 512 MiB default. The final package adds export timestamp validation and internal component initialization and argument serialization. | Apps can opt into the upstream memory setting. kitcn retains the upstream default and uses the public component API. [Source comparison](https://github.com/convex/convex-backend/compare/b556136b92dd...c491ca3eaa75) |
 
 ## Main changes
 
@@ -67,11 +67,11 @@ The npm registry lists two stable releases and one prerelease after 1.49.0 throu
 
 | Release examined | Evidence used in this upgrade |
 | --- | --- |
-| [Convex 1.50.0](https://ship.convex.dev/changelog/convex-1-50-0) | Compared the multi-account CLI, one-shot dev cleanup, nested component codegen, JWT types and scheduler changes against KitCN. [Source diff](https://github.com/convex/convex-backend/compare/8a68c036295e...b556136b92dd) |
+| [Convex 1.50.0](https://ship.convex.dev/changelog/convex-1-50-0) | Compared the multi-account CLI, one-shot dev cleanup, nested component codegen, JWT types and scheduler changes against kitcn. [Source diff](https://github.com/convex/convex-backend/compare/8a68c036295e...b556136b92dd) |
 | [Convex 1.51.0-alpha.0](https://www.npmjs.com/package/convex/v/1.51.0-alpha.0) | Compared the published TypeScript sources against 1.50.0 and 1.51.0. The prerelease introduced the memory configuration, agent skill cleanup and deployment class help. |
 | [Convex 1.51.0](https://ship.convex.dev/changelog/convex-1-51-0) | Checked the stable Node action memory option, export timestamp check and component changes. The additional component initialization overload is internal. [Source diff](https://github.com/convex/convex-backend/compare/b556136b92dd...c491ca3eaa75) |
 
-- Packaged KitCN initialized a Next.js app and restored deleted Convex API bindings against a loopback backend. The default project env file pointed elsewhere and had a conflicting account. Its bytes and the backend function inventory stayed identical. Codegen also passed with the actual 1.50.0 and 1.42.3 SDKs.
+- Packaged kitcn initialized a Next.js app and restored deleted Convex API bindings against a loopback backend. The default project env file pointed elsewhere and had a conflicting account. Its bytes and the backend function inventory stayed identical. Codegen also passed with the actual 1.50.0 and 1.42.3 SDKs.
 - Checked the file-selected account and shell override with the packaged CLI. Both probes used synthetic invalid aliases so native Convex named the selection source and exited before connecting to a deployment.
 - Compared every generated template with a fresh installation, checked the minimum and current SDK type contracts, and built both packages. Scaffold regeneration also refreshed dependency versions supplied by the upstream framework templates.
 
