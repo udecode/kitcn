@@ -1,5 +1,13 @@
 # @kitcn/resend
 
+## 0.34.0
+
+### Patch Changes
+
+- [#501](https://github.com/udecode/kitcn/pull/501) [`91bd171`](https://github.com/udecode/kitcn/commit/91bd17160b54140b36b3d9f3c8078276f28f395f) Thanks [@MikeyZhang75](https://github.com/MikeyZhang75)! - ## Patches
+
+  - Support Convex 1.50.x and 1.51.x while keeping compatibility with Convex 1.42.
+
 ## 0.33.12
 
 ### Patch Changes
