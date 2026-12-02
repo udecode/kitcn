@@ -1473,7 +1473,7 @@ describe('cli/cli', () => {
             kind: 'config',
           }),
           expect.objectContaining({
-            path: 'convex/lib/get-env.ts',
+            path: 'convex/lib/getEnv.ts',
             kind: 'env',
           }),
           expect.objectContaining({
@@ -3660,11 +3660,180 @@ describe('cli/cli', () => {
     ).toBe('local');
   });
 
+  test('getAggregateBackfillDeploymentKey distinguishes token-only env files without exposing credentials', () => {
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'kitcn-cli-dev-token-target-')
+    );
+    fs.writeFileSync(
+      path.join(dir, '.env.first'),
+      'CONVEX_DEPLOYMENT_TOKEN=dev:first|fake-first-token\n'
+    );
+    fs.writeFileSync(
+      path.join(dir, '.env.second'),
+      'CONVEX_DEPLOYMENT_TOKEN=dev:second|fake-second-token\n'
+    );
+    fs.writeFileSync(
+      path.join(dir, '.env.rotated'),
+      'CONVEX_DEPLOYMENT_TOKEN=dev:first|fake-rotated-token\n'
+    );
+
+    const key = getAggregateBackfillDeploymentKey(
+      ['--env-file', '.env.first'],
+      dir
+    );
+    expect(key).not.toContain('fake-first-token');
+    expect(key).not.toBe(
+      getAggregateBackfillDeploymentKey(['--env-file', '.env.second'], dir)
+    );
+    expect(key).toBe(
+      getAggregateBackfillDeploymentKey(['--env-file', '.env.rotated'], dir)
+    );
+  });
+
   test('getDevAggregateBackfillStatePath lives under .convex', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-cli-state-'));
     expect(getDevAggregateBackfillStatePath(tmpDir)).toBe(
       path.join(tmpDir, '.convex', 'kitcn', 'aggregate-backfill-state.json')
     );
+  });
+
+  test.each([
+    'init',
+    'codegen',
+  ])('%s rejects configured direct credentials before using an explicit file', async (command) => {
+    const cwd = process.cwd();
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'kitcn-conflicting-targets-')
+    );
+    writeShadcnNextApp(dir);
+    fs.writeFileSync(
+      path.join(dir, '.env.work'),
+      'CONVEX_DEPLOYMENT=dev:selected\n'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'kitcn.json'),
+      JSON.stringify({
+        codegen: {
+          args: ['--url=https://wrong.example', '--admin-key', 'unused'],
+        },
+      })
+    );
+    const execa = mock(async () => ({ exitCode: 0 }));
+    try {
+      process.chdir(dir);
+      await expect(
+        run([command, '--env-file=.env.work'], {
+          execa: execa as never,
+          generateMeta: async () => {},
+        })
+      ).rejects.toThrow('cannot combine --url with --env-file');
+      expect(execa).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(dir, 'convex.json'))).toBe(false);
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    'project:myproject|unused',
+    'preview:myteam:myproject|unused',
+  ])('codegen rejects keys that do not select an existing deployment (%s)', async (key) => {
+    const cwd = process.cwd();
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'kitcn-codegen-project-key-')
+    );
+    fs.writeFileSync(
+      path.join(dir, '.env.work'),
+      `CONVEX_DEPLOYMENT_TOKEN=${key}\n`
+    );
+    const execa = mock(async () => ({ exitCode: 0 }));
+    try {
+      process.chdir(dir);
+      await expect(
+        run(['codegen', '--env-file=.env.work'], {
+          execa: execa as never,
+          generateMeta: async () => {},
+        })
+      ).rejects.toThrow('deployment-specific key');
+      expect(execa).not.toHaveBeenCalled();
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('codegen refuses to inherit a project account omitted from an explicit file', async () => {
+    const cwd = process.cwd();
+    const account = process.env.CONVEX_ACCOUNT;
+    const accessToken = process.env.CONVEX_OVERRIDE_ACCESS_TOKEN;
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'kitcn-codegen-account-')
+    );
+    fs.writeFileSync(path.join(dir, '.env.local'), 'CONVEX_ACCOUNT=personal\n');
+    fs.writeFileSync(
+      path.join(dir, '.env.work'),
+      'CONVEX_DEPLOYMENT=dev:example\n'
+    );
+    const generateMeta = mock(async () => {});
+    try {
+      Reflect.deleteProperty(process.env, 'CONVEX_ACCOUNT');
+      Reflect.deleteProperty(process.env, 'CONVEX_OVERRIDE_ACCESS_TOKEN');
+      process.chdir(dir);
+      await expect(
+        run(['codegen', '--env-file=.env.work'], {
+          generateMeta,
+          execa: mock(async () => ({ exitCode: 0 })) as never,
+        })
+      ).rejects.toThrow('CONVEX_ACCOUNT in .env.work');
+      expect(generateMeta).not.toHaveBeenCalled();
+    } finally {
+      process.chdir(cwd);
+      if (account === undefined)
+        Reflect.deleteProperty(process.env, 'CONVEX_ACCOUNT');
+      else process.env.CONVEX_ACCOUNT = account;
+      if (accessToken === undefined)
+        Reflect.deleteProperty(process.env, 'CONVEX_OVERRIDE_ACCESS_TOKEN');
+      else process.env.CONVEX_OVERRIDE_ACCESS_TOKEN = accessToken;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('codegen validates the env helper relative to the component bundled by Convex', async () => {
+    const cwd = process.cwd();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-component-env-'));
+    const component = path.join(dir, 'convex', 'components', 'my-feature');
+    fs.mkdirSync(component, { recursive: true });
+    fs.writeFileSync(
+      path.join(component, 'getEnv.ts'),
+      'export const getEnv = () => 1;'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'kitcn.json'),
+      JSON.stringify({
+        paths: { env: 'convex/components/my-feature/getEnv.ts' },
+      })
+    );
+    const deps = {
+      generateMeta: async () => {},
+      execa: mock(async () => ({ exitCode: 0 })) as never,
+    };
+    try {
+      process.chdir(dir);
+      fs.writeFileSync(
+        path.join(component, 'convex.config.js'),
+        'export default {};'
+      );
+      await expect(run(['codegen'], deps)).rejects.toThrow('Update paths.env');
+      fs.writeFileSync(
+        path.join(component, 'convex.config.ts'),
+        'export default {};'
+      );
+      expect(await run(['codegen'], deps)).toBe(0);
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('run(codegen) calls generateMeta first and then invokes convex codegen with merged args', async () => {
@@ -4083,11 +4252,11 @@ describe('cli/cli', () => {
           'utf8'
         )
       ).toContain('webhookSecret: getEnv().RESEND_WEBHOOK_SECRET');
-      expect(fs.existsSync(path.join(dir, 'convex', 'lib', 'get-env.ts'))).toBe(
+      expect(fs.existsSync(path.join(dir, 'convex', 'lib', 'getEnv.ts'))).toBe(
         true
       );
       const envSource = fs.readFileSync(
-        path.join(dir, 'convex', 'lib', 'get-env.ts'),
+        path.join(dir, 'convex', 'lib', 'getEnv.ts'),
         'utf8'
       );
       expect(envSource).toContain(
@@ -4112,7 +4281,7 @@ describe('cli/cli', () => {
           env?: string;
         };
       };
-      expect(createdConfig.paths?.env).toBe('convex/lib/get-env.ts');
+      expect(createdConfig.paths?.env).toBe('convex/lib/getEnv.ts');
       expect(
         fs.readFileSync(
           path.join(dir, 'convex', 'lib', 'plugins', 'resend', 'plugin.ts'),
@@ -5565,11 +5734,11 @@ describe('cli/cli', () => {
       );
 
       expect(exitCode).toBe(0);
-      expect(fs.existsSync(path.join(dir, 'convex', 'lib', 'get-env.ts'))).toBe(
+      expect(fs.existsSync(path.join(dir, 'convex', 'lib', 'getEnv.ts'))).toBe(
         true
       );
       const envSource = fs.readFileSync(
-        path.join(dir, 'convex', 'lib', 'get-env.ts'),
+        path.join(dir, 'convex', 'lib', 'getEnv.ts'),
         'utf8'
       );
       expect(envSource).toContain(
@@ -5585,7 +5754,7 @@ describe('cli/cli', () => {
           env?: string;
         };
       };
-      expect(createdConfig.paths?.env).toBe('convex/lib/get-env.ts');
+      expect(createdConfig.paths?.env).toBe('convex/lib/getEnv.ts');
     } finally {
       process.chdir(oldCwd);
     }
@@ -7469,6 +7638,10 @@ describe('cli/cli', () => {
         path.join(dir, 'convex', '.env'),
         'DEPLOY_ENV=development\nSITE_URL=http://localhost:3000\n'
       );
+      fs.writeFileSync(
+        path.join(dir, '.env.agent'),
+        'CONVEX_DEPLOYMENT=anonymous:anonymous-agent\n'
+      );
       process.chdir(dir);
       process.env.CONVEX_AGENT_MODE = 'anonymous';
       const watcherProcess: any = new Promise(() => {});
@@ -7486,9 +7659,12 @@ describe('cli/cli', () => {
       });
 
       const execaStub = mock((cmd: string, args: string[], opts?: any): any => {
+        if (cmd === 'which') {
+          return Promise.resolve({ exitCode: 1, stdout: '', stderr: '' });
+        }
         calls.push({ cmd, args, opts });
         if (cmd === 'bun') return watcherProcess;
-        if (isConvexInitArgs(args)) {
+        if (isConvexInitArgs(args) || args.includes('--skip-push')) {
           return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
         }
         return convexProcess;
@@ -7521,9 +7697,9 @@ describe('cli/cli', () => {
 
       expect(exitCode).toBe(9);
       expect(calls.length).toBe(3);
+      const runtimeTargetFile = calls[2].args[3];
       expect(calls[0]).toMatchObject({
         cmd: 'node',
-        args: ['/fake/convex/main.js', 'init'],
         opts: {
           cwd: process.cwd(),
           env: expect.objectContaining({
@@ -7538,7 +7714,7 @@ describe('cli/cli', () => {
         force: true,
         sharedDir: 'out',
         silent: true,
-        targetArgs: [],
+        targetArgs: ['--env-file', runtimeTargetFile],
       });
 
       expect(calls[1].cmd).toBe('bun');
@@ -7557,7 +7733,7 @@ describe('cli/cli', () => {
           '/fake/convex/main.js',
           'dev',
           '--env-file',
-          '.env.agent',
+          runtimeTargetFile,
           '--once',
         ],
         opts: {

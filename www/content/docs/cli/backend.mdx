@@ -17,7 +17,7 @@ Options:
 |------|-------------|
 | `--api <dir>` | Output directory for api.ts (default: `convex/shared`) |
 | `--backend <convex\|concave>` | Backend CLI to drive |
-| `--bootstrap` | Run one-shot local Convex bootstrap and exit |
+| `--bootstrap` | Bootstrap the selected Convex deployment once and exit |
 | `--config <path>` | Path to kitcn config file (default: `./kitcn.json`) |
 | `--backfill=auto\|on\|off` | Dev aggregate backfill mode toggle (default: `auto`) |
 | `--backfill-wait` / `--no-backfill-wait` | Wait for all target indexes to become `READY` |
@@ -28,8 +28,12 @@ Options:
 
 Wraps the selected backend `dev` command, generates runtime files on startup, watches for changes, and passes all other flags through.
 
-On backend `convex`, `kitcn dev` runs `convex init` before codegen,
-watchers, and the main `convex dev` process.
+On backend `convex`, `kitcn dev` prepares the deployment before codegen,
+watchers, and the main `convex dev` process. With Convex 1.50 or later,
+put `CONVEX_ACCOUNT` and `CONVEX_DEPLOYMENT` in the same file and run
+`kitcn dev --env-file .env.work` to select that account and deployment
+throughout the session. Restart dev after editing the target file to select
+a different deployment. An account set in the shell takes precedence.
 
 Set `dev.preRun` in `kitcn.json` to run one Convex
 setup function inside the main dev loop. It is Convex-only; backend `concave`
@@ -49,7 +53,7 @@ When aggregate backfill is enabled, `kitcn dev` kicks off `aggregateBackfill` an
 When `convex/functions/schema.ts` changes, `kitcn dev` re-runs resume backfill automatically only if aggregate index signatures changed.
 
 ```bash showLineNumbers
-# One-shot local Convex bootstrap
+# One-shot Convex bootstrap
 npx kitcn dev --bootstrap
 ```
 
@@ -80,6 +84,10 @@ Generate `api.ts` once against the selected backend connection:
 npx kitcn codegen
 ```
 
+For an existing Convex deployment, run `npx kitcn codegen --env-file .env.work`.
+Put the intended deployment selector in the file. kitcn uses native codegen,
+preserves the project's default target, and returns any codegen error directly.
+
 Options:
 
 | Flag | Description |
@@ -87,6 +95,7 @@ Options:
 | `--api <dir>` | Output directory (default: `convex/shared`) |
 | `--backend <convex\|concave>` | Backend CLI to drive |
 | `--scope <all\|auth\|orm>` | Generation scope (default: `all`) |
+| `--env-file <path>` | Select an existing Convex deployment |
 | `--config <path>` | Path to kitcn config file (default: `./kitcn.json`) |
 | `--debug` | Show detailed output |
 | `--silent` | Suppress all output |
@@ -160,7 +169,7 @@ includes both in the push payload. With `--rotate`, it runs
 
 On backend `convex`, `kitcn dev` handles the local auth bootstrap flow and
 watches `convex/.env` for later local edits. `kitcn dev --bootstrap` is the
-one-shot local setup version of that flow. `kitcn verify` is the one-shot local
+one-shot setup for the selected deployment. `kitcn verify` is the one-shot local
 runtime proof. `kitcn add auth --yes` reuses the same local bootstrap path when
 it needs generated auth runtime and JWKS. Use `kitcn env push` for `--prod`,
 `--rotate`, or explicit repair against an already active deployment.

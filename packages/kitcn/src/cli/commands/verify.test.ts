@@ -61,6 +61,75 @@ describe('cli/commands/verify', () => {
     );
   });
 
+  test.each([
+    'configured file',
+    'implicit file',
+  ])('verify rejects a remote deployment in the %s before running Convex', async (source) => {
+    const cwd = process.cwd();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-verify-target-'));
+    const config = createDefaultConfig();
+    const explicit = source === 'configured file';
+    const file = explicit ? '.env.work' : '.env.local';
+    config.dev.args = explicit ? ['--env-file', file] : [];
+    fs.writeFileSync(
+      path.join(dir, file),
+      'CONVEX_DEPLOYMENT=dev:remote-test\n'
+    );
+    const execa = mock(() => {
+      throw new Error('unexpected subprocess');
+    });
+    try {
+      process.chdir(dir);
+      await expect(
+        handleVerifyCommand(['verify'], {
+          loadCliConfig: () => config,
+          execa: execa as never,
+        })
+      ).rejects.toThrow('local-only');
+      expect(execa).not.toHaveBeenCalled();
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    { mode: 'cloud', args: ['--dev-deployment', 'cloud'] },
+    { mode: 'cloud with equals', args: ['--dev-deployment=cloud'] },
+    { mode: 'default', args: [] },
+  ])('verify rejects Convex reconfiguration that can select a $mode deployment', async ({
+    args: deploymentArgs,
+  }) => {
+    const cwd = process.cwd();
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'kitcn-verify-configure-')
+    );
+    const config = createDefaultConfig();
+    config.dev.args = [
+      '--configure=existing',
+      '--team',
+      'fake-team',
+      '--project',
+      'fake-project',
+    ];
+    const execa = mock(() => {
+      throw new Error('unexpected subprocess');
+    });
+    try {
+      process.chdir(dir);
+      await expect(
+        handleVerifyCommand(['verify', ...deploymentArgs], {
+          loadCliConfig: () => config,
+          execa: execa as never,
+        })
+      ).rejects.toThrow('local-only');
+      expect(execa).not.toHaveBeenCalled();
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('handleVerifyCommand rejects backend concave', async () => {
     await expect(
       handleVerifyCommand(['verify', '--backend', 'concave'], {

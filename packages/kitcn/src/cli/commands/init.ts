@@ -34,10 +34,7 @@ Options:
   --template, -t    App template ("next", "expo", "start", or "vite") for fresh app scaffolding
   --cwd             Target directory (or parent when used with --name)
   --name            Project name when scaffolding a fresh app
-  --prod            Forward to \`convex init\`
-  --preview-name    Forward to \`convex init\`
-  --deployment-name Forward to \`convex init\`
-  --env-file        Forward to \`convex init\`
+  --env-file <path> Select an existing Convex deployment for codegen
   --yes, -y         Deterministic non-interactive mode
   --defaults        Use default shadcn init answers
   --overwrite       Overwrite existing changed files without prompt
@@ -106,7 +103,7 @@ export const handleInitCommand = async (
   if (
     shouldRunLocalBootstrap &&
     result.template === null &&
-    !result.localBootstrapUsed
+    result.needsLocalBootstrap
   ) {
     await withWorkingDirectory(result.cwd, async () => {
       const config = loadCliConfigFn(bootstrapConfigPath);

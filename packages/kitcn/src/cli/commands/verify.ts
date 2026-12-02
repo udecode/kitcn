@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  extractBackendRunTargetArgs,
   getAggregateBackfillDeploymentKey,
   parseArgs,
   type RunDeps,
+  readOptionalCliFlagValue,
   resolveConfiguredBackend,
   resolveRunDeps,
 } from '../backend-core.js';
+import { loadDotenv } from '../utils/lazy-deps.js';
 import { logger } from '../utils/logger.js';
 import { handleDevCommand } from './dev.js';
 
@@ -97,8 +98,41 @@ export const handleVerifyCommand = async (
     throw new Error('`kitcn verify` is only supported for backend convex.');
   }
 
-  const targetArgs = extractBackendRunTargetArgs(backend, parsed.convexArgs);
-  if (getAggregateBackfillDeploymentKey(targetArgs) !== 'local') {
+  const devArgs = [...config.dev.args, ...parsed.convexArgs];
+  const configuresDeployment = devArgs.some(
+    (arg) => arg === '--configure' || arg.startsWith('--configure=')
+  );
+  const devDeployment = readOptionalCliFlagValue(devArgs, '--dev-deployment');
+  if (
+    devDeployment === 'cloud' ||
+    (configuresDeployment &&
+      (devDeployment !== 'local' ||
+        readOptionalCliFlagValue(devArgs, '--configure') !== 'existing'))
+  ) {
+    throw new Error(
+      '`kitcn verify` is local-only. Use an existing project with `--dev-deployment local` or remove the Convex reconfiguration flags.'
+    );
+  }
+  const hasEnvFile = devArgs.some(
+    (arg) => arg === '--env-file' || arg.startsWith('--env-file=')
+  );
+  const defaultEnv: Record<string, string> = {};
+  if (!hasEnvFile) {
+    for (const file of ['.env', '.env.local']) {
+      if (fs.existsSync(file))
+        Object.assign(
+          defaultEnv,
+          loadDotenv().parse(fs.readFileSync(file, 'utf8'))
+        );
+    }
+    if (process.env.CONVEX_DEPLOYMENT_TOKEN) {
+      defaultEnv.CONVEX_DEPLOYMENT_TOKEN = process.env.CONVEX_DEPLOYMENT_TOKEN;
+    }
+  }
+  if (
+    getAggregateBackfillDeploymentKey(devArgs, process.cwd(), defaultEnv) !==
+    'local'
+  ) {
     throw new Error(
       '`kitcn verify` is local-only. Remove remote deployment flags like `--prod`, `--preview-name`, and `--deployment-name`.'
     );

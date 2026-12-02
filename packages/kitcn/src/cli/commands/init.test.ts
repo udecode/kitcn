@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1458,6 +1459,63 @@ export default defineConfig({
       expect(runLocalBootstrapStub).not.toHaveBeenCalled();
     } finally {
       process.chdir(originalCwd);
+    }
+  });
+
+  test('init reports codegen failure from the selected deployment and preserves the project defaults', async () => {
+    const cwd = process.cwd();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-init-env-file-'));
+    const projectEnvPath = path.join(dir, '.env.local');
+    const projectEnv =
+      '# Existing project defaults\nCONVEX_ACCOUNT=Project.Invalid\nCONVEX_DEPLOY_KEY=<missing_deploy_key:wrong deployment>\n';
+    writeShadcnNextApp(dir);
+    const packagePath = path.join(dir, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+    pkg.dependencies.convex = '1.51.0';
+    fs.writeFileSync(packagePath, JSON.stringify(pkg));
+    fs.writeFileSync(projectEnvPath, projectEnv);
+    fs.writeFileSync(
+      path.join(dir, '.env.work'),
+      'CONVEX_SELF_HOSTED_URL=http://127.0.0.1:9\nCONVEX_SELF_HOSTED_ADMIN_KEY=unused\n'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'kitcn.json'),
+      JSON.stringify({
+        codegen: { args: ['--component-dir', 'missing-test-component'] },
+      })
+    );
+    try {
+      process.chdir(dir);
+      await expect(
+        handleInitCommand(['init', '--yes', '--env-file', '.env.work'], {
+          execa: (async (
+            command: string,
+            args: string[],
+            options: { env: NodeJS.ProcessEnv }
+          ) => {
+            if (command === 'node') {
+              if (args[1] !== 'codegen') {
+                throw new Error(`Unexpected Convex command: ${args[1]}`);
+              }
+              const child = spawnSync(command, args, {
+                env: options.env,
+                encoding: 'utf8',
+              });
+              return {
+                exitCode: child.status,
+                stdout: child.stdout,
+                stderr: child.stderr,
+              };
+            }
+            return { exitCode: 0 };
+          }) as never,
+          generateMeta: async () => {},
+        })
+      ).rejects.toThrow('missing-test-component');
+      expect(fs.readFileSync(projectEnvPath, 'utf8')).toBe(projectEnv);
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
