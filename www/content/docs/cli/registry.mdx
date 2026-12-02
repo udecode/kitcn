@@ -79,8 +79,8 @@ does support the default `add auth` scaffold on top of that baseline. Existing
 Expo app adoption is still out of scope.
 
 On backend `convex`, `init --yes` finishes the first local Convex bootstrap in
-the same command. Remote deployment-targeting flags stay `convex init` flags;
-they do not trigger the local bootstrap wrapper.
+the same command. To scaffold against an existing deployment, pass its
+environment file with `--env-file`.
 
 ### Adopt the current app in place
 
@@ -99,6 +99,11 @@ This path detects the current app, keeps the existing shell, and patches the
 kitcn baseline into the right root. If the current directory is not a
 supported app, `init` fails fast instead of guessing.
 
+When an existing app keeps its functions directly in `convex/`, KitCN names
+the generated env helper `getEnv.ts` so Convex can load it. If a configured
+helper has an invalid module name, rename it and update `paths.env` and
+its imports before retrying.
+
 ### What `init` owns
 
 The rule is simple:
@@ -113,10 +118,16 @@ It does not pretend to own your whole application.
 
 ### Backend bootstrap
 
-On backend `convex`, `init` also drives `convex init` before the first Better
-Convex codegen pass. Deployment-targeting flags such as `--prod`,
-`--preview-name`, `--deployment-name`, and `--env-file` are forwarded to
-`convex init`.
+By default, KitCN runs `convex init` before generating bindings. With
+`kitcn init --yes --env-file .env.work`, KitCN generates bindings against
+the existing deployment selected by the file. Explicit targeting preserves
+the default deployment settings and uses read-only native codegen.
+
+Use a deployment name, a deployment-specific key, or a self-hosted URL and
+admin key in the file. A project-wide key can provision a new deployment,
+so explicit codegen requires a key for an existing deployment. On Convex 1.50 or later, a shell `CONVEX_ACCOUNT` takes precedence
+over the file's account. For a named cloud deployment, if a default env file selects another
+account, name the intended account in the shell or the explicit file.
 
 Backend resolution order stays:
 
@@ -132,10 +143,7 @@ Backend resolution order stays:
 | `--cwd <cwd>` | Target directory, or parent when used with `--name` |
 | `--name <name>` | New app directory name |
 | `--backend <convex\|concave>` | Backend CLI to drive |
-| `--prod` | Forward to `convex init` |
-| `--preview-name <name>` | Forward to `convex init` |
-| `--deployment-name <name>` | Forward to `convex init` |
-| `--env-file <path>` | Forward to `convex init` |
+| `--env-file <path>` | Use the existing Convex deployment selected by this file |
 | `--yes` | Deterministic non-interactive mode |
 | `--defaults` | Use default shadcn answers without widening the rest of `--yes` |
 | `--json` | Machine-readable command output |

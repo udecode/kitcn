@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -9,18 +10,21 @@ import {
   createBackendAdapter,
   createBackendCommandEnv,
   createCommandEnv,
-  extractBackendRunTargetArgs,
   extractBackfillCliOptions,
   extractConcaveRunTargetArgs,
+  extractConvexDevTargetArgs,
   extractMigrationCliOptions,
   getAggregateBackfillDeploymentKey,
+  getConvexDeploymentCommandEnv,
   hasRemoteConvexDeploymentEnv,
   isConvexDevPreRunConflictFlag,
   parseArgs,
   type RunDeps,
+  readOptionalCliFlagValue,
   resolveBackfillConfig,
   resolveCodegenTrimSegments,
   resolveConfiguredBackend,
+  resolveConvexDevChildEnv,
   resolveMigrationConfig,
   resolveRunDeps,
   runAggregateBackfillFlow,
@@ -35,7 +39,8 @@ import {
   LOCAL_CONVEX_VERSION,
   stripConvexCommandNoise,
 } from '../convex-command.js';
-import { resolveAuthEnvState } from '../env.js';
+import { resolveAuthEnvState, serializeEnvValue } from '../env.js';
+import { loadDotenv } from '../utils/lazy-deps.js';
 import { logger } from '../utils/logger.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -84,6 +89,7 @@ type ConcaveLocalDevContract = {
 };
 
 type DevDeps = Partial<RunDeps> & {
+  convexVersion?: string;
   resolveConcaveLocalSiteUrl?: (cwd?: string) => string;
   resolveSupportedLocalNodeEnvOverrides?: (params: {
     convexVersion?: string;
@@ -132,10 +138,12 @@ type RunDevAuthEnvSyncLoopParams = {
 type RunLocalConvexBootstrapParams = {
   authSyncMode?: 'auto' | 'complete';
   config: ReturnType<RunDeps['loadCliConfig']>;
+  convexVersion?: string;
   debug: boolean;
   devArgs?: string[];
   execaFn: RunDeps['execa'];
   generateMetaFn: RunDeps['generateMeta'];
+  nodeEnvOverrides?: Record<string, string | undefined>;
   realConcavePath?: string;
   realConvexPath: string;
   sharedDir: string;
@@ -418,10 +426,12 @@ function killProcessIfRunning(process: unknown, signal = 'SIGTERM') {
 export async function runLocalConvexBootstrap({
   authSyncMode = 'complete',
   config,
+  convexVersion = LOCAL_CONVEX_VERSION,
   debug,
   devArgs = [],
   execaFn,
   generateMetaFn,
+  nodeEnvOverrides,
   realConcavePath,
   realConvexPath,
   sharedDir,
@@ -430,7 +440,7 @@ export async function runLocalConvexBootstrap({
   targetArgs,
 }: RunLocalConvexBootstrapParams): Promise<number> {
   if (!debug) {
-    logger.info('Bootstrapping local Convex...');
+    logger.info('Preparing the Convex deployment...');
   }
   const backendAdapter = createBackendAdapter({
     backend: 'convex',
@@ -448,14 +458,18 @@ export async function runLocalConvexBootstrap({
     cwd: process.cwd(),
     sharedDir,
   });
-  const localNodeEnvOverrides = await resolveSupportedLocalNodeEnvOverrides({
-    execaFn,
-  });
+  const localNodeEnvOverrides =
+    nodeEnvOverrides ??
+    (await resolveSupportedLocalNodeEnvOverrides({ convexVersion, execaFn }));
+  const commandEnv = localNodeEnvOverrides.PATH
+    ? localNodeEnvOverrides
+    : undefined;
 
   const convexInitResult = await runConvexInitIfNeeded({
     execaFn,
     backendAdapter,
     echoOutput: false,
+    convexDevVersion: convexVersion,
     env: localNodeEnvOverrides,
     targetArgs,
   });
@@ -466,6 +480,7 @@ export async function runLocalConvexBootstrap({
   if (fs.existsSync(localConvexEnvPath) || authEnvState.installed) {
     await syncEnvFn({
       authSyncMode: authEnvState.installed ? 'prepare' : 'skip',
+      ...(commandEnv && { commandEnv }),
       force: true,
       sharedDir,
       silent: true,
@@ -492,7 +507,10 @@ export async function runLocalConvexBootstrap({
     {
       stdio: 'pipe',
       cwd: process.cwd(),
-      env: createBackendCommandEnv(localNodeEnvOverrides),
+      env: createBackendCommandEnv({
+        ...localNodeEnvOverrides,
+        ...resolveConvexDevChildEnv(targetArgs),
+      }),
       reject: false,
     }
   );
@@ -513,6 +531,7 @@ export async function runLocalConvexBootstrap({
           runTask: () =>
             syncEnvFn({
               authSyncMode,
+              ...(commandEnv && { commandEnv }),
               force: true,
               sharedDir,
               silent: true,
@@ -538,6 +557,7 @@ export async function runLocalConvexBootstrap({
                 runMigrationFlow({
                   execaFn,
                   backendAdapter,
+                  env: commandEnv,
                   migrationConfig: config.dev.migrations,
                   targetArgs,
                   signal: abortController.signal,
@@ -577,6 +597,7 @@ export async function runLocalConvexBootstrap({
                   execaFn,
                   backendAdapter,
                   backfillConfig: config.dev.aggregateBackfill,
+                  env: commandEnv,
                   mode: 'resume',
                   targetArgs,
                   signal: abortController.signal,
@@ -670,79 +691,89 @@ export function resolveConcaveLocalSiteUrl(cwd = process.cwd()): string {
 }
 
 export function resolveImplicitConvexRemoteDeploymentEnv(
-  cwd = process.cwd()
+  cwd = process.cwd(),
+  inheritedToken?: string
 ): Record<string, string | undefined> | null {
   const envLocalPath = join(cwd, '.env.local');
-  if (!fs.existsSync(envLocalPath)) {
-    return null;
-  }
-
-  const parsed = parseEnv(fs.readFileSync(envLocalPath, 'utf8'));
-  if (!hasRemoteConvexDeploymentEnv(parsed)) {
-    return null;
-  }
-
-  return {
-    CONVEX_DEPLOYMENT: parsed.CONVEX_DEPLOYMENT,
-    CONVEX_DEPLOY_KEY: parsed.CONVEX_DEPLOY_KEY,
-    CONVEX_SELF_HOSTED_URL: parsed.CONVEX_SELF_HOSTED_URL,
-    CONVEX_SELF_HOSTED_ADMIN_KEY: parsed.CONVEX_SELF_HOSTED_ADMIN_KEY,
+  const parsed = fs.existsSync(envLocalPath)
+    ? parseEnv(fs.readFileSync(envLocalPath, 'utf8'))
+    : {};
+  const token = inheritedToken ?? parsed.CONVEX_DEPLOYMENT_TOKEN;
+  const commandEnv = {
+    ...getConvexDeploymentCommandEnv(parsed),
+    ...(token !== undefined && { CONVEX_DEPLOYMENT_TOKEN: token }),
   };
+  return hasRemoteConvexDeploymentEnv(commandEnv) ? commandEnv : null;
 }
 
-function resolveConvexEnvFileCommandEnv(
-  args: string[],
-  cwd = process.cwd()
-): Record<string, string | undefined> | null {
-  let envFilePath: string | null = null;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === '--env-file') {
-      envFilePath = args[i + 1] ?? null;
-      break;
-    }
-    if (arg.startsWith('--env-file=')) {
-      envFilePath = arg.slice('--env-file='.length) || null;
-      break;
-    }
-  }
-
-  if (!envFilePath) {
+function pinConvexDevEnvFile(devArgs: string[], targetArgs: string[]) {
+  const sourcePath = readOptionalCliFlagValue(targetArgs, '--env-file');
+  if (sourcePath === undefined) {
     return null;
   }
 
-  const resolvedPath = resolve(cwd, envFilePath);
-  if (!fs.existsSync(resolvedPath)) {
-    return null;
-  }
-
-  const parsed = parseEnv(fs.readFileSync(resolvedPath, 'utf8'));
-  return {
-    CONVEX_DEPLOYMENT: parsed.CONVEX_DEPLOYMENT,
-    CONVEX_DEPLOY_KEY: parsed.CONVEX_DEPLOY_KEY,
-    CONVEX_SELF_HOSTED_URL: parsed.CONVEX_SELF_HOSTED_URL,
-    CONVEX_SELF_HOSTED_ADMIN_KEY: parsed.CONVEX_SELF_HOSTED_ADMIN_KEY,
+  const { parse } = loadDotenv();
+  const parsed = parse(fs.readFileSync(sourcePath, 'utf8'));
+  const selectors = {
+    ...getConvexDeploymentCommandEnv(parsed),
+    CONVEX_ACCOUNT: parsed.CONVEX_ACCOUNT,
+    CONVEX_DEPLOYMENT_TOKEN: parsed.CONVEX_DEPLOYMENT_TOKEN,
   };
-}
-
-function stripConvexEnvFileTargetArgs(args: string[]): string[] {
-  const nextArgs: string[] = [];
-  let skipNext = false;
-  for (const arg of args) {
-    if (skipNext) {
-      skipNext = false;
+  const lines: string[] = [];
+  for (const [key, value] of Object.entries(selectors)) {
+    if (value === undefined) {
       continue;
     }
-    if (arg === '--env-file') {
-      skipNext = true;
-      continue;
+    const quotedValues = [
+      serializeEnvValue(value),
+      `"${value}"`,
+      `\`${value}\``,
+      `'${value}'`,
+    ];
+    const assignment = quotedValues
+      .map((quoted) => `${key}=${quoted}`)
+      .find((line) => {
+        const entry = parse(line);
+        return entry[key] === value && Object.keys(entry).length === 1;
+      });
+    if (assignment === undefined) {
+      throw new Error(
+        `Could not preserve ${key} from the selected Convex env file.`
+      );
     }
-    if (arg.startsWith('--env-file=')) {
-      continue;
-    }
-    nextArgs.push(arg);
+    lines.push(assignment);
   }
-  return nextArgs;
+
+  const directory = fs.mkdtempSync(join(tmpdir(), 'kitcn-dev-target-'));
+  const snapshotPath = join(directory, 'target.env');
+  const dispose = () => {
+    process.removeListener('exit', dispose);
+    fs.rmSync(directory, { force: true, recursive: true });
+  };
+  try {
+    fs.writeFileSync(snapshotPath, `${lines.join('\n')}\n`, {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    process.once('exit', dispose);
+    const replaceFile = (args: string[]) =>
+      args.map((arg, index) => {
+        if (args[index - 1] === '--env-file') {
+          return snapshotPath;
+        }
+        return arg.startsWith('--env-file=')
+          ? `--env-file=${snapshotPath}`
+          : arg;
+      });
+    return {
+      devArgs: replaceFile(devArgs),
+      targetArgs: replaceFile(targetArgs),
+      dispose,
+    };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }
 
 export const resolveWatcherCommand = (
@@ -1016,7 +1047,7 @@ Options:
   --api <dir>             Output directory (default from config)
   --backend <convex|concave>
                           Backend CLI to drive
-  --bootstrap             Run one-shot local Convex bootstrap and exit
+  --bootstrap             Bootstrap the selected Convex deployment once and exit
   --config <path>         Config path override
   --backfill=auto|on|off  Dev aggregate backfill mode toggle
   --backfill-wait         Wait for aggregate backfill completion
@@ -1026,7 +1057,18 @@ Options:
   --migrations-wait       Wait for migration completion
   --no-migrations-wait    Skip waiting for migration completion`;
 
-export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
+export const handleDevCommand = (argv: string[], deps?: DevDeps) => {
+  const targetFile: { dispose?: () => void } = {};
+  return runDevCommand(argv, deps, targetFile).finally(() =>
+    targetFile.dispose?.()
+  );
+};
+
+const runDevCommand = async (
+  argv: string[],
+  deps: DevDeps | undefined,
+  targetFile: { dispose?: () => void }
+) => {
   const parsed = parseArgs(argv);
   if (
     HELP_FLAGS.has(argv[0] ?? '') ||
@@ -1077,20 +1119,15 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
   assertNoRemovedDevPreRunFlag(config.dev.args);
   const { bootstrap, remainingArgs: convexDevArgs } =
     extractDevBootstrapCliFlag([...config.dev.args, ...devCommandArgs]);
-  const explicitConvexTargetArgs = extractBackendRunTargetArgs(
-    'convex',
-    convexDevArgs
-  );
-  const explicitConvexCommandEnv =
-    resolveConvexEnvFileCommandEnv(convexDevArgs);
+  const explicitConvexTargetArgs =
+    backend === 'convex' ? extractConvexDevTargetArgs(convexDevArgs) : [];
   const implicitConvexCommandEnv =
-    backend === 'convex' &&
-    explicitConvexTargetArgs.length === 0 &&
-    explicitConvexCommandEnv === null
-      ? resolveImplicitConvexRemoteDeploymentEnv()
-      : null;
-  const effectiveConvexCommandEnv =
-    explicitConvexCommandEnv ?? implicitConvexCommandEnv;
+    backend === 'convex' && explicitConvexTargetArgs.length === 0
+      ? (resolveImplicitConvexRemoteDeploymentEnv(
+          process.cwd(),
+          process.env.CONVEX_DEPLOYMENT_TOKEN
+        ) ?? undefined)
+      : undefined;
   const preRunFunction = config.dev.preRun;
   if (bootstrap && backend !== 'convex') {
     throw new Error(
@@ -1135,25 +1172,37 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
           )
         )
       : null;
+  const pinnedTarget = pinConvexDevEnvFile(
+    convexDevArgs,
+    explicitConvexTargetArgs
+  );
+  targetFile.dispose = pinnedTarget?.dispose;
   const backendDevArgs =
     concaveLocalDevContract?.backendArgs ??
-    applyConvexDevPreRunArgs(convexDevArgs, preRunFunction);
+    applyConvexDevPreRunArgs(
+      pinnedTarget?.devArgs ?? convexDevArgs,
+      preRunFunction
+    );
   const backendOutputMode: DevOutputMode =
     debug || (backend === 'convex' && !hasDevArg(backendDevArgs, '--once'))
       ? 'raw'
       : 'filtered';
   const targetArgs =
     concaveLocalDevContract?.targetArgs ??
-    stripConvexEnvFileTargetArgs(
-      extractBackendRunTargetArgs(backend, convexDevArgs)
-    );
+    pinnedTarget?.targetArgs ??
+    explicitConvexTargetArgs;
+  const convexVersion = deps?.convexVersion ?? LOCAL_CONVEX_VERSION;
   const trimSegments = resolveCodegenTrimSegments(config);
   const localNodeEnvOverrides =
     backend === 'convex'
       ? await resolveSupportedLocalNodeEnvOverridesFn({
+          convexVersion,
           execaFn,
         })
       : {};
+  const commandEnv = localNodeEnvOverrides.PATH
+    ? { ...implicitConvexCommandEnv, ...localNodeEnvOverrides }
+    : implicitConvexCommandEnv;
 
   if (
     !bootstrap &&
@@ -1162,7 +1211,7 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
     getAggregateBackfillDeploymentKey(
       targetArgs,
       process.cwd(),
-      effectiveConvexCommandEnv ?? undefined
+      implicitConvexCommandEnv
     ) === 'local'
   ) {
     logger.info('Bootstrapping local Convex...');
@@ -1171,11 +1220,20 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
   if (bootstrap) {
     return runLocalConvexBootstrap({
       authSyncMode: 'complete',
-      config,
+      config: {
+        ...config,
+        dev: {
+          ...config.dev,
+          aggregateBackfill: devBackfillConfig,
+          migrations: devMigrationConfig,
+        },
+      },
+      convexVersion,
       debug,
       devArgs: backendDevArgs,
       execaFn,
       generateMetaFn,
+      nodeEnvOverrides: localNodeEnvOverrides,
       realConvexPath,
       realConcavePath,
       sharedDir,
@@ -1197,10 +1255,11 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
   const convexInitResult = await runConvexInitIfNeeded({
     execaFn,
     backendAdapter,
+    convexDevVersion: convexVersion,
     echoOutput: false,
     env: {
       ...localNodeEnvOverrides,
-      ...effectiveConvexCommandEnv,
+      ...implicitConvexCommandEnv,
     },
     targetArgs,
   });
@@ -1224,7 +1283,7 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
   ) {
     await syncEnvFn({
       authSyncMode: authEnvState.installed ? 'prepare' : 'skip',
-      commandEnv: effectiveConvexCommandEnv ?? undefined,
+      commandEnv,
       force: true,
       sharedDir,
       silent: true,
@@ -1273,7 +1332,8 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
       cwd: process.cwd(),
       env: createBackendCommandEnv({
         ...localNodeEnvOverrides,
-        ...effectiveConvexCommandEnv,
+        ...implicitConvexCommandEnv,
+        ...(backend === 'convex' && resolveConvexDevChildEnv(targetArgs)),
         ...concaveLocalDevContract?.backendEnv,
       }),
       reject: false,
@@ -1299,7 +1359,7 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
             runTask: () =>
               syncEnvFn({
                 authSyncMode: 'complete',
-                commandEnv: effectiveConvexCommandEnv ?? undefined,
+                commandEnv,
                 force: true,
                 sharedDir,
                 silent: true,
@@ -1326,7 +1386,7 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
         backendAdapter,
         backfillConfig: devBackfillConfig,
         functionsDir,
-        env: effectiveConvexCommandEnv ?? undefined,
+        env: commandEnv,
         targetArgs,
         signal: backfillAbortController.signal,
       });
@@ -1375,7 +1435,7 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
       await authEnvSyncPromise;
       await syncEnvFn({
         authSyncMode: 'auto',
-        commandEnv: effectiveConvexCommandEnv ?? undefined,
+        commandEnv,
         force: true,
         sharedDir,
         silent: true,
@@ -1418,7 +1478,7 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
             runMigrationFlow({
               execaFn,
               backendAdapter,
-              env: effectiveConvexCommandEnv ?? undefined,
+              env: commandEnv,
               migrationConfig: devMigrationConfig,
               targetArgs,
               signal: backfillAbortController.signal,
@@ -1457,7 +1517,7 @@ export const handleDevCommand = async (argv: string[], deps?: DevDeps) => {
               execaFn,
               backendAdapter,
               backfillConfig: devBackfillConfig,
-              env: effectiveConvexCommandEnv ?? undefined,
+              env: commandEnv,
               mode: 'resume',
               targetArgs,
               signal: backfillAbortController.signal,

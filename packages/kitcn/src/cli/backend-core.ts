@@ -26,6 +26,8 @@ import {
   resolveConfiguredBackend,
 } from './config.js';
 import {
+  isConvexVersionAtLeast,
+  LOCAL_CONVEX_VERSION,
   normalizeConvexCommandResult,
   writeConvexCommandOutput,
 } from './convex-command.js';
@@ -119,6 +121,7 @@ import {
   resolveEnvBootstrapPlanFileDetails,
   resolvePluginScaffoldRoots,
   serializePluginInstallPlan,
+  validateConvexEnvHelperPath,
 } from './registry/planner.js';
 import {
   collectPluginScaffoldTemplates,
@@ -290,7 +293,7 @@ export type InitRunResult = {
   template: string | null;
   codegen: InitCodegenStatus;
   convexBootstrap: InitConvexBootstrapStatus;
-  localBootstrapUsed: boolean;
+  needsLocalBootstrap: boolean;
 };
 
 type PluginEnvReminder = {
@@ -840,20 +843,17 @@ const CONVEX_DEPLOYMENT_ENV_KEYS = [
   'CONVEX_SELF_HOSTED_URL',
   'CONVEX_SELF_HOSTED_ADMIN_KEY',
 ] as const;
-const LOCAL_CONVEX_DEPLOYMENT_PREFIXES = ['local:', 'anonymous:'] as const;
-const LOCAL_CONVEX_DEPLOYMENT_VALUES = ['anonymous-agent'] as const;
+const UNSUPPORTED_CODEGEN_TARGET_RE =
+  /^--(?:prod|preview-name|deployment(?:-name)?|component|url|admin-key)(?:=|$)/;
+const CODEGEN_DEPLOYMENT_KEY_RE =
+  /^(?:(?:dev|prod|preview|custom|local):)?[^:|\s]+\|.+$/;
+const CODEGEN_ACCOUNT_INDEPENDENT_KEY_RE = /^(?:dev|prod):.*\|/;
+const CONVEX_NAMED_KEY_SELECTOR_RE = /^(?:dev|prod|preview|project):[^|]+\|/;
 
 function isLocalConvexDeploymentValue(deployment: string | undefined): boolean {
-  if (!deployment) {
-    return false;
-  }
-  return (
-    LOCAL_CONVEX_DEPLOYMENT_VALUES.includes(
-      deployment as (typeof LOCAL_CONVEX_DEPLOYMENT_VALUES)[number]
-    ) ||
-    LOCAL_CONVEX_DEPLOYMENT_PREFIXES.some((prefix) =>
-      deployment.startsWith(prefix)
-    )
+  return Boolean(
+    deployment?.startsWith('local:') ||
+      deployment?.split(':').at(-1)?.startsWith('anonymous-')
   );
 }
 
@@ -888,6 +888,7 @@ export function hasRemoteConvexDeploymentEnv(
 
   return Boolean(
     env.CONVEX_DEPLOY_KEY?.trim() ||
+      env.CONVEX_DEPLOYMENT_TOKEN?.trim() ||
       env.CONVEX_SELF_HOSTED_URL?.trim() ||
       env.CONVEX_SELF_HOSTED_ADMIN_KEY?.trim()
   );
@@ -898,16 +899,135 @@ function readConvexTargetEnvFile(
   cwd = process.cwd()
 ): Record<string, string> | null {
   const envFile = readOptionalCliFlagValue(args, '--env-file');
-  if (!envFile) {
-    return null;
-  }
+  return envFile ? readConvexEnvFile(resolve(cwd, envFile)) : null;
+}
 
-  const envFilePath = resolve(cwd, envFile);
+function readConvexEnvFile(envFilePath: string): Record<string, string> | null {
   if (!fs.existsSync(envFilePath)) {
     return null;
   }
 
   return loadDotenv().parse(fs.readFileSync(envFilePath, 'utf8'));
+}
+
+function withoutConvexEnvFile(args: string[]) {
+  return args.filter(
+    (arg, index) =>
+      arg !== '--env-file' &&
+      !arg.startsWith('--env-file=') &&
+      args[index - 1] !== '--env-file'
+  );
+}
+
+function explicitConvexDeploymentEnv(vars: Record<string, string>) {
+  return Object.fromEntries(
+    [...CONVEX_DEPLOYMENT_ENV_KEYS, 'CONVEX_DEPLOYMENT_TOKEN'].map((key) => [
+      key,
+      vars[key] ?? '',
+    ])
+  );
+}
+
+type ConvexCodegenTarget = {
+  args: string[];
+  env: Record<string, string | undefined>;
+  file: string;
+};
+
+function resolveConvexCodegenTarget(
+  args: string[]
+): ConvexCodegenTarget | undefined {
+  const file = readOptionalCliFlagValue(args, '--env-file');
+  if (file === undefined && !args.includes('--env-file')) return;
+  if (!file) throw new Error('Missing value for --env-file.');
+
+  const nativeArgs = withoutConvexEnvFile(args);
+  const otherTarget = nativeArgs.find((arg) =>
+    UNSUPPORTED_CODEGEN_TARGET_RE.test(arg)
+  );
+  if (otherTarget) {
+    throw new Error(
+      `Convex codegen cannot combine ${otherTarget.split('=')[0]} with --env-file. Select the deployment in ${file}.`
+    );
+  }
+
+  const vars = readConvexEnvFile(file);
+  if (!vars) throw new Error(`Convex deployment env file not found: ${file}`);
+  const key = vars.CONVEX_DEPLOY_KEY || vars.CONVEX_DEPLOYMENT_TOKEN;
+  const url = vars.CONVEX_SELF_HOSTED_URL;
+  const adminKey = vars.CONVEX_SELF_HOSTED_ADMIN_KEY;
+  const usesKey = Boolean(key && key !== '<ignore_deploy_key>');
+  if (usesKey) {
+    if (!CODEGEN_DEPLOYMENT_KEY_RE.test(key)) {
+      throw new Error(
+        `Use a deployment-specific key in ${file}, or remove the key and set CONVEX_DEPLOYMENT to the existing deployment name.`
+      );
+    }
+  } else if (vars.CONVEX_DEPLOYMENT ? url || adminKey : !(url && adminKey)) {
+    throw new Error(
+      `Select one deployment in ${file} with CONVEX_DEPLOYMENT, a deploy key, or both CONVEX_SELF_HOSTED_URL and CONVEX_SELF_HOSTED_ADMIN_KEY.`
+    );
+  }
+  const account = process.env.CONVEX_ACCOUNT || vars.CONVEX_ACCOUNT;
+  if (
+    !account &&
+    !process.env.CONVEX_OVERRIDE_ACCESS_TOKEN &&
+    !CODEGEN_ACCOUNT_INDEPENDENT_KEY_RE.test(key ?? '') &&
+    isConvexVersionAtLeast(LOCAL_CONVEX_VERSION, 1, 50) &&
+    ['.env.local', '.env'].some(
+      (path) => readConvexEnvFile(path)?.CONVEX_ACCOUNT
+    )
+  ) {
+    if (!usesKey && url && adminKey) {
+      return {
+        file,
+        args: [...nativeArgs, '--url', url, '--admin-key', adminKey],
+        env: {},
+      };
+    }
+    throw new Error(
+      `Set CONVEX_ACCOUNT in ${file} or in your shell. Convex codegen would otherwise use the account from the project's .env.local or .env.`
+    );
+  }
+  return {
+    file,
+    args: nativeArgs,
+    env: {
+      ...explicitConvexDeploymentEnv(vars),
+      CONVEX_PROVISION_HOST: process.env.CONVEX_PROVISION_HOST ?? '',
+      CONVEX_ACCOUNT: account,
+      CONVEX_OVERRIDE_ACCESS_TOKEN:
+        process.env.CONVEX_OVERRIDE_ACCESS_TOKEN ?? '',
+    },
+  };
+}
+
+function readDirectConvexTargetArgs(args: string[]): string[] | null {
+  const url = readOptionalCliFlagValue(args, '--url');
+  const adminKey = readOptionalCliFlagValue(args, '--admin-key');
+  return url === undefined || adminKey === undefined
+    ? null
+    : ['--url', url, '--admin-key', adminKey];
+}
+
+export function resolveConvexDevChildEnv(
+  targetArgs: string[]
+): Record<string, string | undefined> | undefined {
+  const direct = readDirectConvexTargetArgs(targetArgs);
+  if (direct) {
+    return {
+      CONVEX_DEPLOYMENT_TOKEN: undefined,
+      CONVEX_SELF_HOSTED_URL: direct[1],
+      CONVEX_SELF_HOSTED_ADMIN_KEY: direct[3],
+    };
+  }
+  const env = readConvexTargetEnvFile(targetArgs);
+  return env
+    ? {
+        ...getConvexDeploymentCommandEnv(env),
+        CONVEX_DEPLOYMENT_TOKEN: env.CONVEX_DEPLOYMENT_TOKEN,
+      }
+    : undefined;
 }
 
 function resolveRemoteConvexDeploymentKey(
@@ -3385,6 +3505,7 @@ export function buildInitializationPlan(params: {
   const functionsDir = resolve(process.cwd(), functionsDirRelative);
   const currentConfig = params.config;
   const envBootstrap = buildEnvBootstrapFiles(
+    functionsDir,
     currentConfig,
     params.configPathArg,
     params.envFields ?? []
@@ -3697,14 +3818,36 @@ async function runScaffoldCommandFlow(params: {
         'Convex deployment target flags are only supported on backend convex.'
       );
     }
+    const codegenTarget =
+      backend === 'convex'
+        ? resolveConvexCodegenTarget([
+            ...config.codegen.args,
+            ...(params.targetArgs ?? []),
+          ])
+        : undefined;
     const configWithResolvedBackend = overrideConfigBackend(config, backend);
+    if (backend === 'convex' && config.paths.env) {
+      const functionsDir = resolve(
+        resolveExistingFunctionsDirRelative() ?? 'convex/functions'
+      );
+      validateConvexEnvHelperPath(functionsDir, config.paths.env);
+    }
     const initPlan = buildInitializationPlan({
       kitcnInstallSpec: resolveScaffoldInstallSpec(),
       config: configWithResolvedBackend,
       configPathArg: params.configPath,
       template: params.template,
     });
-    const applyResult = await applyPluginInstallPlanFiles(initPlan.files, {
+    const scaffoldFiles = codegenTarget
+      ? initPlan.files.filter(
+          (file) =>
+            file.path !== '.env.local' &&
+            file.path !== '.env' &&
+            file.templateId !== LOCAL_CONVEX_ENV_TEMPLATE_ID &&
+            resolve(file.path) !== resolve(codegenTarget.file)
+        )
+      : initPlan.files;
+    const applyResult = await applyPluginInstallPlanFiles(scaffoldFiles, {
       overwrite: Boolean(params.overwrite) || params.template !== undefined,
       yes: params.yes || Boolean(params.defaults),
       promptAdapter: params.promptAdapter,
@@ -3724,6 +3867,7 @@ async function runScaffoldCommandFlow(params: {
     }
 
     const codegenResult = await runInitializationCodegen({
+      codegenTarget,
       allowCodegenBootstrapFallback:
         params.allowCodegenBootstrapFallback ?? true,
       config: initPlan.config,
@@ -3754,7 +3898,7 @@ async function runScaffoldCommandFlow(params: {
       template: params.template ?? null,
       codegen: codegenResult.codegen,
       convexBootstrap: codegenResult.convexBootstrap,
-      localBootstrapUsed: codegenResult.localBootstrapUsed,
+      needsLocalBootstrap: !codegenTarget && !codegenResult.localBootstrapUsed,
     };
   });
 }
@@ -4143,25 +4287,18 @@ function normalizeOrderedStringList(values: unknown): string[] {
   ];
 }
 
-function readOptionalCliFlagValue(
+export function readOptionalCliFlagValue(
   args: string[],
   flag: string
 ): string | undefined {
-  for (let i = 0; i < args.length; i += 1) {
+  const withEquals = `${flag}=`;
+  for (let i = args.length - 1; i >= 0; i -= 1) {
     const arg = args[i];
     if (arg === flag) {
-      const value = args[i + 1];
-      if (value) {
-        return value;
-      }
-      continue;
+      return args[i + 1];
     }
-    const withEquals = `${flag}=`;
     if (arg.startsWith(withEquals)) {
-      const value = arg.slice(withEquals.length);
-      if (value) {
-        return value;
-      }
+      return arg.slice(withEquals.length);
     }
   }
   return;
@@ -4348,8 +4485,28 @@ export function getAggregateBackfillDeploymentKey(
   cwd = process.cwd(),
   env?: Record<string, string | undefined>
 ): string {
+  const directUrl = readDirectConvexTargetArgs(args)?.[1];
+  if (directUrl !== undefined) {
+    return `url:${createHash('sha256').update(directUrl).digest('hex')}`;
+  }
+
+  const envFileVars = readConvexTargetEnvFile(args, cwd);
+  const targetEnv = envFileVars ?? env;
+  const deployKey =
+    targetEnv?.CONVEX_DEPLOY_KEY || targetEnv?.CONVEX_DEPLOYMENT_TOKEN;
+  if (deployKey && deployKey !== '<ignore_deploy_key>') {
+    const selector =
+      CONVEX_NAMED_KEY_SELECTOR_RE.exec(deployKey)?.[0] ?? deployKey;
+    const hash = createHash('sha256').update(selector).digest('hex');
+    return args.includes('--prod')
+      ? `deployment-token:${hash}:prod`
+      : `deployment-token:${hash}`;
+  }
+
   if (args.includes('--prod')) {
-    return 'prod';
+    const fileTarget =
+      envFileVars && resolveRemoteConvexDeploymentKey(envFileVars);
+    return fileTarget ? `${fileTarget}:prod` : 'prod';
   }
 
   const deploymentName = readOptionalCliFlagValue(args, '--deployment-name');
@@ -4367,7 +4524,6 @@ export function getAggregateBackfillDeploymentKey(
     return envKey;
   }
 
-  const envFileVars = readConvexTargetEnvFile(args, cwd);
   if (envFileVars) {
     const envFileKey = resolveRemoteConvexDeploymentKey(envFileVars);
     if (envFileKey) {
@@ -4598,6 +4754,7 @@ export async function runConfiguredCodegenDetailed(params: {
   stdio?: 'inherit' | 'pipe';
   backendAdapter?: BackendAdapter;
   allowLocalBootstrapFallback?: boolean;
+  codegenTarget?: ConvexCodegenTarget;
 }): Promise<CodegenRunResult> {
   const {
     config,
@@ -4628,16 +4785,27 @@ export async function runConfiguredCodegenDetailed(params: {
       realConvexPath,
       realConcavePath: params.realConcavePath,
     });
+  if (resolvedRuntimeAdapter.publicName === 'convex' && config.paths.env) {
+    validateConvexEnvHelperPath(
+      getConvexConfig(sharedDir).functionsDir,
+      config.paths.env
+    );
+  }
+  const codegenTarget =
+    params.codegenTarget ??
+    (resolvedRuntimeAdapter.publicName === 'convex'
+      ? resolveConvexCodegenTarget(convexCodegenArgs)
+      : undefined);
   const targetArgs = extractBackendRunTargetArgs(
     resolvedRuntimeAdapter.publicName,
     convexCodegenArgs
   );
-  const localBackendEnv = getLocalBackendEnvVars(
-    sharedDir,
-    resolvedRuntimeAdapter.publicName
-  );
+  const localBackendEnv = codegenTarget
+    ? undefined
+    : getLocalBackendEnvVars(sharedDir, resolvedRuntimeAdapter.publicName);
   const shouldAutoSyncLocalAuthEnv =
     autoSyncLocalAuthEnv &&
+    !codegenTarget &&
     resolvedRuntimeAdapter.publicName === 'convex' &&
     getAggregateBackfillDeploymentKey(targetArgs) === 'local';
   const authEnvState = shouldAutoSyncLocalAuthEnv
@@ -4675,13 +4843,18 @@ export async function runConfiguredCodegenDetailed(params: {
 
   const result = await execaFn(
     resolvedRuntimeAdapter.command,
-    [...resolvedRuntimeAdapter.argsPrefix, 'codegen', ...convexCodegenArgs],
+    [
+      ...resolvedRuntimeAdapter.argsPrefix,
+      'codegen',
+      ...(codegenTarget?.args ?? convexCodegenArgs),
+    ],
     {
       stdio,
       cwd: process.cwd(),
       env: createBackendCommandEnv({
         ...localBackendEnv,
         ...env,
+        ...codegenTarget?.env,
       }),
       reject: false,
     }
@@ -4689,6 +4862,7 @@ export async function runConfiguredCodegenDetailed(params: {
   if (
     resolvedRuntimeAdapter.publicName === 'convex' &&
     allowLocalBootstrapFallback &&
+    !codegenTarget &&
     result.exitCode !== 0 &&
     LOCAL_BACKEND_NOT_RUNNING_RE.test(
       `${result.stdout ?? ''}\n${result.stderr ?? ''}`
@@ -4791,6 +4965,7 @@ function didConvexInitCreateConfiguration(output: string) {
 export async function runConvexInitIfNeeded(params: {
   execaFn: typeof execa;
   backendAdapter: BackendAdapter;
+  convexDevVersion?: string;
   env?: Record<string, string | undefined>;
   echoOutput?: boolean;
   targetArgs?: string[];
@@ -4809,21 +4984,66 @@ export async function runConvexInitIfNeeded(params: {
     };
   }
 
-  const runCommand = async (commandArgs: string[]) =>
-    normalizeConvexCommandResult(
-      await params.execaFn(params.backendAdapter.command, commandArgs, {
+  const targetArgs = params.targetArgs ?? [];
+  const hasEnvFile =
+    readOptionalCliFlagValue(targetArgs, '--env-file') !== undefined;
+  const hasDirectTarget = readDirectConvexTargetArgs(targetArgs) !== null;
+  const targetsProd = targetArgs.includes('--prod');
+  const supportsDevPreflight =
+    params.convexDevVersion !== undefined &&
+    isConvexVersionAtLeast(params.convexDevVersion, 1, 50);
+
+  if (
+    params.convexDevVersion &&
+    targetsProd &&
+    !supportsDevPreflight &&
+    !hasEnvFile &&
+    !hasDirectTarget
+  ) {
+    throw new Error(
+      '`kitcn dev --prod` requires an explicit --env-file on Convex versions before 1.50. Use a cloud deployment env file or upgrade Convex.'
+    );
+  }
+
+  let commandArgs = ['init', ...targetArgs];
+  let env = params.env;
+  if (
+    params.convexDevVersion &&
+    (hasEnvFile || hasDirectTarget || targetsProd)
+  ) {
+    const fileEnv = supportsDevPreflight
+      ? null
+      : readConvexTargetEnvFile(targetArgs);
+    const deploymentName = fileEnv?.CONVEX_DEPLOYMENT?.split(':').at(-1);
+    if (
+      fileEnv === null ||
+      (targetsProd && !deploymentName?.startsWith('anonymous-')) ||
+      !(
+        fileEnv.CONVEX_DEPLOYMENT ||
+        fileEnv.CONVEX_DEPLOY_KEY ||
+        fileEnv.CONVEX_DEPLOYMENT_TOKEN ||
+        (fileEnv.CONVEX_SELF_HOSTED_URL && fileEnv.CONVEX_SELF_HOSTED_ADMIN_KEY)
+      )
+    ) {
+      commandArgs = ['dev', '--once', '--skip-push', ...targetArgs];
+    } else {
+      commandArgs = ['init', ...withoutConvexEnvFile(targetArgs)];
+      env = { ...env, ...explicitConvexDeploymentEnv(fileEnv) };
+    }
+  }
+
+  const result = normalizeConvexCommandResult(
+    await params.execaFn(
+      params.backendAdapter.command,
+      [...params.backendAdapter.argsPrefix, ...commandArgs],
+      {
         cwd: process.cwd(),
-        env: createBackendCommandEnv(params.env),
+        env: createBackendCommandEnv(env),
         reject: false,
         stdio: 'pipe',
-      })
-    );
-  const initCommandArgs = [
-    ...params.backendAdapter.argsPrefix,
-    'init',
-    ...(params.targetArgs ?? []),
-  ];
-  const result = await runCommand(initCommandArgs);
+      }
+    )
+  );
 
   if (params.echoOutput !== false || result.exitCode !== 0) {
     writeConvexCommandOutput(result);
@@ -4971,6 +5191,7 @@ async function runLocalConvexBootstrapForInit(params: {
 }
 
 async function runInitializationCodegen(params: {
+  codegenTarget?: ConvexCodegenTarget;
   allowCodegenBootstrapFallback: boolean;
   config: ReturnType<typeof loadCliConfig>;
   backend: CliBackend;
@@ -5000,18 +5221,23 @@ async function runInitializationCodegen(params: {
     params.template
   );
   if (runtimeAdapter.publicName === 'convex') {
-    const initResult = await runConvexInitIfNeeded({
-      execaFn: params.execaFn,
-      backendAdapter: runtimeAdapter,
-      targetArgs: params.targetArgs,
-    });
-    if (initResult.exitCode !== 0) {
-      throw new Error(
-        `Failed to configure Convex project via \`convex init\`.\n${`${initResult.stdout}\n${initResult.stderr}`.trim()}`
-      );
+    let created = false;
+    if (!params.codegenTarget) {
+      const initResult = await runConvexInitIfNeeded({
+        execaFn: params.execaFn,
+        backendAdapter: runtimeAdapter,
+        targetArgs: params.targetArgs,
+      });
+      if (initResult.exitCode !== 0) {
+        throw new Error(
+          `Failed to configure Convex project via \`convex init\`.\n${`${initResult.stdout}\n${initResult.stderr}`.trim()}`
+        );
+      }
+      created = initResult.created;
     }
 
     const codegen = await runConfiguredCodegenDetailed({
+      codegenTarget: params.codegenTarget,
       config: params.config,
       sharedDir: params.sharedDir,
       debug: params.debug,
@@ -5027,6 +5253,11 @@ async function runInitializationCodegen(params: {
       allowLocalBootstrapFallback: false,
     });
     if (codegen.exitCode !== 0) {
+      if (params.codegenTarget) {
+        throw new Error(
+          formatInitCodegenFailure(`${codegen.stdout}\n${codegen.stderr}`)
+        );
+      }
       const generatedServerPath = getGeneratedServerStubPath(
         params.functionsDir
       );
@@ -5036,7 +5267,7 @@ async function runInitializationCodegen(params: {
       if (!params.allowCodegenBootstrapFallback) {
         return {
           codegen: 'stubbed',
-          convexBootstrap: initResult.created ? 'created' : 'existing',
+          convexBootstrap: created ? 'created' : 'existing',
           localBootstrapUsed: false,
         };
       }
@@ -5082,13 +5313,13 @@ async function runInitializationCodegen(params: {
       }
       return {
         codegen: 'generated',
-        convexBootstrap: initResult.created ? 'created' : 'existing',
+        convexBootstrap: created ? 'created' : 'existing',
         localBootstrapUsed: true,
       };
     }
     return {
       codegen: 'generated',
-      convexBootstrap: initResult.created ? 'created' : 'existing',
+      convexBootstrap: created ? 'created' : 'existing',
       localBootstrapUsed: false,
     };
   }
@@ -5660,6 +5891,10 @@ export function extractConvexRunTargetArgs(args: string[]): string[] {
     }
   }
   return deploymentArgs;
+}
+
+export function extractConvexDevTargetArgs(args: string[]): string[] {
+  return readDirectConvexTargetArgs(args) ?? extractConvexRunTargetArgs(args);
 }
 
 export function extractConcaveRunTargetArgs(args: string[]): string[] {

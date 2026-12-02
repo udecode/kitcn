@@ -88,10 +88,15 @@ export const formatConvexCommandFailure = (
   args: string[],
   result: ConvexCommandResult
 ) => {
+  const printableArgs = args.map((arg, index) => {
+    if (args[index - 1] === '--admin-key') {
+      return '<redacted>';
+    }
+    return arg.startsWith('--admin-key=') ? '--admin-key=<redacted>' : arg;
+  });
+  const command = `convex ${printableArgs.join(' ')} failed.`;
   const output = `${result.stdout}\n${result.stderr}`.trim();
-  return output.length > 0
-    ? `convex ${args.join(' ')} failed.\n${output}`
-    : `convex ${args.join(' ')} failed.`;
+  return output ? `${command}\n${output}` : command;
 };
 
 export const runLocalConvexCommand = async (

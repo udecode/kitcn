@@ -1,5 +1,14 @@
 import fs from 'node:fs';
-import { dirname, join, posix, relative, resolve } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import type { CliConfig } from '../config.js';
 import {
   GENERATED_AUTH_SECRET_COMMENT,
@@ -39,6 +48,7 @@ import {
   normalizeLockfileScaffoldPath,
   normalizePath,
   normalizeRelativePathOrThrow,
+  resolveEnvHelperFilePath,
 } from './path-utils.js';
 import { createPlanFile, resolveRelativeImportPath } from './plan-helpers.js';
 import { findDefineSchemaChain, hasCallExpression } from './schema-chain.js';
@@ -50,8 +60,9 @@ import {
 } from './state.js';
 import type { PluginEnvField, PluginResolvedScaffoldFile } from './types.js';
 
+const CONVEX_MODULE_PATH_RE = /^[a-zA-Z0-9_./]+$/;
+const CONVEX_ENTRY_NAME_RE = /^[^.#][^.]*\.[cm]?[jt]sx?$/;
 const DEFINE_SCHEMA_CALL_RE = /defineSchema\s*\(([\s\S]*?)\)/m;
-const DEFAULT_ENV_HELPER_BASENAME = 'get-env.ts';
 export const LOCAL_CONVEX_ENV_TEMPLATE_ID = '__kitcn-local-env__';
 export const KITCN_CONFIG_TEMPLATE_ID = '__kitcn-config__';
 export const KITCN_ENV_HELPER_TEMPLATE_ID = '__kitcn-env__';
@@ -185,25 +196,59 @@ export const resolveEnvBootstrapPlanFileDetails = (templateId: string) => {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const resolveDefaultEnvHelperPath = (config: CliConfig): string =>
-  normalizePath(
-    posix.join(
-      normalizeRelativePathOrThrow(config.paths.lib, 'paths.lib'),
-      DEFAULT_ENV_HELPER_BASENAME
-    )
+const resolveDefaultEnvHelperPath = (
+  config: CliConfig,
+  functionsDir: string
+) => {
+  const lib = normalizeRelativePathOrThrow(config.paths.lib, 'paths.lib');
+  const insideFunctions = (resolve(lib) + sep).startsWith(
+    resolve(functionsDir) + sep
   );
+  return posix.join(
+    lib,
+    insideFunctions && config.backend !== 'concave' ? 'getEnv.ts' : 'get-env.ts'
+  );
+};
 
 const resolveConfigWritePath = (configPathArg?: string): string =>
   resolve(process.cwd(), configPathArg ?? 'kitcn.json');
 
-const resolveEnvHelperFilePath = (envPath: string): string => {
-  const normalized = normalizeRelativePathOrThrow(envPath, 'paths.env');
-  const resolved = resolve(process.cwd(), normalized);
-  if (fs.existsSync(resolved) || resolved.endsWith('.ts')) {
-    return resolved;
+export function validateConvexEnvHelperPath(
+  functionsDir: string,
+  envPath: string
+) {
+  const helper = resolveEnvHelperFilePath(envPath);
+  const root = resolve(functionsDir);
+  let modulePath = normalizePath(relative(root, helper));
+  if (
+    !modulePath ||
+    isAbsolute(modulePath) ||
+    modulePath.startsWith('../') ||
+    CONVEX_MODULE_PATH_RE.test(modulePath)
+  )
+    return;
+
+  for (let dir = dirname(helper); dir !== root; dir = dirname(dir)) {
+    if (
+      fs
+        .statSync(join(dir, 'convex.config.ts'), { throwIfNoEntry: false })
+        ?.isFile()
+    ) {
+      modulePath = normalizePath(relative(dir, helper));
+      break;
+    }
   }
-  return `${resolved}.ts`;
-};
+  if (
+    !modulePath.startsWith('_generated/') &&
+    !modulePath.includes(' ') &&
+    CONVEX_ENTRY_NAME_RE.test(basename(modulePath)) &&
+    !CONVEX_MODULE_PATH_RE.test(modulePath)
+  ) {
+    throw new Error(
+      `Convex cannot load the env helper at ${envPath}. Move the helper outside ${relative(process.cwd(), functionsDir)}/ or rename its module path using letters, digits, underscores, and periods. Update paths.env in the kitcn config and any imports.`
+    );
+  }
+}
 
 const resolveLocalConvexEnvFilePath = (config: CliConfig) =>
   resolve(
@@ -478,6 +523,7 @@ const renderConfigWithEnvPath = (
 };
 
 export const buildEnvBootstrapFiles = (
+  functionsDir: string,
   config: CliConfig,
   configPathArg: string | undefined,
   envFields: readonly PluginEnvField[]
@@ -485,7 +531,8 @@ export const buildEnvBootstrapFiles = (
   config: CliConfig;
   files: PluginResolvedScaffoldFile[];
 } => {
-  const envPath = config.paths.env ?? resolveDefaultEnvHelperPath(config);
+  const envPath =
+    config.paths.env ?? resolveDefaultEnvHelperPath(config, functionsDir);
   const nextConfig = config.paths.env
     ? config
     : {
@@ -592,7 +639,7 @@ export const resolvePluginScaffoldRoots = (
     crpcFilePath: join(libRoot, 'crpc.ts'),
     sharedApiFilePath: resolve(process.cwd(), config.paths.shared, 'api.ts'),
     envFilePath: resolveEnvHelperFilePath(
-      config.paths.env ?? resolveDefaultEnvHelperPath(config)
+      config.paths.env ?? resolveDefaultEnvHelperPath(config, functionsDir)
     ),
     projectContext,
   };
@@ -882,6 +929,7 @@ export const buildPluginInstallPlan = async (params: {
           files: [],
         }
       : buildEnvBootstrapFiles(
+          params.functionsDir,
           params.config,
           params.configPathArg,
           params.descriptor.envFields ?? []

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { renderInitExpoEnvTemplate } from '../packages/kitcn/src/cli/registry/init/expo/init-expo-env.template';
 import { renderInitNextEnvLocalTemplate } from '../packages/kitcn/src/cli/registry/init/next/init-next-env-local.template';
 import { renderInitReactEnvLocalTemplate } from '../packages/kitcn/src/cli/registry/init/react/init-react-env-local.template';
+import { resolveEnvHelperFilePath } from '../packages/kitcn/src/cli/registry/path-utils';
 import {
   KITCN_INSTALL_SPEC_ENV,
   KITCN_RESEND_INSTALL_SPEC_ENV,
@@ -647,7 +648,14 @@ export const patchPreparedLocalDevPort = (
     SITE_URL: localDevSiteUrl,
   });
 
-  const getEnvPath = path.join(directory, 'convex', 'lib', 'get-env.ts');
+  const kitcnConfigPath = path.join(directory, 'kitcn.json');
+  const envHelper = existsSync(kitcnConfigPath)
+    ? readJson<{ paths?: { env?: string } }>(kitcnConfigPath).paths?.env
+    : undefined;
+  const getEnvPath = resolveEnvHelperFilePath(
+    envHelper ?? 'convex/lib/get-env.ts',
+    directory
+  );
   if (existsSync(getEnvPath)) {
     const source = readFileSync(getEnvPath, 'utf8');
     const nextSource = source.replace(

@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { parse } from 'dotenv';
+import { getAggregateBackfillDeploymentKey } from '../backend-core';
 import { createDefaultConfig } from '../test-utils';
 import {
   filterDevStartupLine,
@@ -958,11 +960,63 @@ describe('cli/commands/dev', () => {
     }
   });
 
-  test('handleDevCommand keeps explicit --env-file targets for convex dev and reuses their deployment env internally', async () => {
+  test.each([
+    { mode: '--once', convexVersion: '1.50.0', extraArgs: [], direct: false },
+    {
+      mode: '--bootstrap',
+      convexVersion: '1.51.0',
+      extraArgs: [],
+      direct: false,
+    },
+    {
+      mode: '--once',
+      convexVersion: '1.51.0',
+      extraArgs: [
+        '--prod',
+        '--url=https://explicit.example',
+        '--admin-key',
+        'fake-admin',
+      ],
+      direct: true,
+    },
+    {
+      mode: '--once',
+      convexVersion: '1.49.0',
+      extraArgs: ['--prod'],
+      direct: false,
+    },
+    {
+      mode: '--once',
+      convexVersion: '1.50.0',
+      extraArgs: [
+        '--url=https://explicit.example',
+        '--admin-key',
+        'fake-admin',
+      ],
+      direct: true,
+      envFile: false,
+    },
+    {
+      mode: '--once',
+      convexVersion: '1.51.0',
+      extraArgs: ['--prod'],
+      direct: false,
+      envFile: false,
+    },
+  ])('handleDevCommand uses the same explicit deployment on $mode with Convex $convexVersion and $extraArgs', async ({
+    mode,
+    convexVersion,
+    extraArgs,
+    direct,
+    envFile = true,
+  }) => {
     const dir = fs.mkdtempSync(
       path.join(os.tmpdir(), 'kitcn-dev-explicit-env-file-')
     );
     const oldCwd = process.cwd();
+    const bootstrap = mode === '--bootstrap';
+    const legacyStartArgs =
+      convexVersion === '1.49.0' ? ['--start', 'fake-start'] : [];
     const onSpy = spyOn(process, 'on').mockImplementation(() => process as any);
     fs.mkdirSync(path.join(dir, 'convex', 'shared'), {
       recursive: true,
@@ -973,19 +1027,49 @@ describe('cli/commands/dev', () => {
     );
     fs.writeFileSync(
       path.join(dir, '.env.agent'),
-      'CONVEX_DEPLOYMENT=dev:explicit-remote\nNEXT_PUBLIC_CONVEX_URL=https://example.convex.cloud\n'
+      'CONVEX_DEPLOYMENT=dev:explicit-remote\nCONVEX_DEPLOYMENT_TOKEN=dev:explicit-remote|fake-file-token\nCONVEX_ACCOUNT=work\nKITCN_TEST_TARGET_SECRET=private\n'
     );
+
+    if (bootstrap) {
+      fs.mkdirSync(path.join(dir, 'convex', 'migrations'));
+      fs.writeFileSync(
+        path.join(dir, 'convex', 'migrations', 'manifest.ts'),
+        'export {};'
+      );
+      fs.writeFileSync(
+        path.join(dir, 'convex', 'schema.ts'),
+        `export default { tables: { scores: {
+          getAggregateIndexes: () => [{ name: 'by_points', fields: ['points'] }],
+          getRankIndexes: () => [],
+        } } };`
+      );
+    }
 
     const watcherProcess = createPendingProcess();
     const convexProcess = createPersistentProcess();
-    const execaCalls: Array<{ cmd: string; args: string[]; opts?: any }> = [];
+    const execaCalls: string[][] = [];
+    let startDeployment: string | undefined;
+    let startHasFileToken = false;
     const execaStub = mock((cmd: string, args: string[], opts?: any): any => {
-      execaCalls.push({ cmd, args, opts });
+      if (cmd === 'which') {
+        return Promise.resolve({ exitCode: 1, stdout: '', stderr: '' });
+      }
+      execaCalls.push(args);
+      if (args.includes('--start')) {
+        startDeployment = opts?.env?.CONVEX_DEPLOYMENT;
+        startHasFileToken =
+          opts?.env?.CONVEX_DEPLOYMENT_TOKEN ===
+          'dev:explicit-remote|fake-file-token';
+      }
+      expect(opts?.env?.KITCN_TEST_TARGET_SECRET).toBeUndefined();
       if (cmd === 'bun' && (args[0] as string).endsWith('/watcher.ts')) {
         return watcherProcess.process;
       }
-      if (args[1] === 'init') {
+      if (isConvexInitCommand(args) || args.includes('--skip-push')) {
         return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      }
+      if (args[1] === 'run') {
+        return Promise.resolve({ exitCode: 0, stdout: '[]', stderr: '' });
       }
       return convexProcess.process;
     });
@@ -995,14 +1079,14 @@ describe('cli/commands/dev', () => {
       ...createDefaultConfig(),
       dev: {
         ...createDefaultConfig().dev,
-        args: ['--env-file', '.env.agent'],
+        args: envFile ? ['--env-file', '.env.agent'] : [],
         aggregateBackfill: {
           ...createDefaultConfig().dev.aggregateBackfill,
-          enabled: 'off' as const,
+          enabled: bootstrap ? ('on' as const) : ('off' as const),
         },
         migrations: {
           ...createDefaultConfig().dev.migrations,
-          enabled: 'off' as const,
+          enabled: bootstrap ? ('on' as const) : ('off' as const),
         },
       },
     }));
@@ -1010,7 +1094,15 @@ describe('cli/commands/dev', () => {
     process.chdir(dir);
 
     try {
-      const runPromise = handleDevCommand(['dev', '--once'], {
+      const argv = ['dev', mode, ...extraArgs, ...legacyStartArgs];
+      if (bootstrap) {
+        argv.push('--migrations=off', '--backfill=off');
+      }
+      const runPromise = handleDevCommand(argv, {
+        convexVersion,
+        resolveSupportedLocalNodeEnvOverrides: async () => ({
+          PATH: '/fake/node22/bin',
+        }),
         realConvex: '/fake/convex/main.js',
         execa: execaStub as any,
         generateMeta: generateMetaStub as any,
@@ -1018,7 +1110,7 @@ describe('cli/commands/dev', () => {
         loadCliConfig: loadConfigStub as any,
       } as any);
 
-      await waitFor(() => execaCalls.some(({ args }) => args[1] === 'dev'));
+      await waitFor(() => execaCalls.some(isRuntimeDevCommand));
 
       convexProcess.emitStdout('13:35:25 Convex functions ready! (1.22s)\n');
       convexProcess.resolveExit({ exitCode: 0 });
@@ -1026,46 +1118,63 @@ describe('cli/commands/dev', () => {
       const exitCode = await runPromise;
 
       expect(exitCode).toBe(0);
-      expect(execaCalls).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            args: ['/fake/convex/main.js', 'init'],
-            opts: expect.objectContaining({
-              env: expect.objectContaining({
-                CONVEX_DEPLOYMENT: 'dev:explicit-remote',
-              }),
-            }),
-          }),
-          expect.objectContaining({
-            args: [
-              '/fake/convex/main.js',
-              'dev',
-              '--env-file',
-              '.env.agent',
-              '--once',
-            ],
-            opts: expect.objectContaining({
-              env: expect.objectContaining({
-                CONVEX_DEPLOYMENT: 'dev:explicit-remote',
-              }),
-            }),
-          }),
-        ])
+      if (legacyStartArgs.length > 0) {
+        expect(startDeployment).toBe('dev:explicit-remote');
+        expect(startHasFileToken).toBe(true);
+      }
+      if (bootstrap) {
+        expect(execaCalls.filter((args) => args[1] === 'run')).toEqual([]);
+      }
+      const runtimeArgs = execaCalls.find(isRuntimeDevCommand)!;
+      const runtimeTargetFile =
+        runtimeArgs[runtimeArgs.indexOf('--env-file') + 1]!;
+      const helperArgs = direct
+        ? ['--url', 'https://explicit.example', '--admin-key', 'fake-admin']
+        : [...(envFile ? ['--env-file', runtimeTargetFile] : []), ...extraArgs];
+      expect(execaCalls).toContainEqual([
+        '/fake/convex/main.js',
+        'dev',
+        '--once',
+        '--skip-push',
+        ...helperArgs,
+      ]);
+      expect(execaCalls).toContainEqual([
+        '/fake/convex/main.js',
+        'dev',
+        ...(envFile ? ['--env-file', runtimeTargetFile] : []),
+        ...(mode === '--once'
+          ? ['--once', ...extraArgs, ...legacyStartArgs]
+          : []),
+        ...(mode === '--bootstrap' ? ['--once', '--typecheck', 'disable'] : []),
+      ]);
+      expect(syncEnvStub).toHaveBeenCalledWith(
+        expect.objectContaining({
+          authSyncMode: 'skip',
+          targetArgs: helperArgs,
+          commandEnv: expect.objectContaining({ PATH: '/fake/node22/bin' }),
+        })
       );
-      expect(syncEnvStub).toHaveBeenCalledWith({
-        authSyncMode: 'skip',
-        commandEnv: expect.objectContaining({
-          CONVEX_DEPLOYMENT: 'dev:explicit-remote',
-        }),
-        force: true,
-        sharedDir: 'convex/shared',
-        silent: true,
-        targetArgs: [],
-      });
     } finally {
       process.chdir(oldCwd);
       onSpy.mockRestore();
     }
+  });
+  test('handleDevCommand rejects unqualified --prod on older Convex before starting a backend', async () => {
+    const execa = mock(() => {
+      throw new Error('unexpected backend subprocess');
+    });
+    await expect(
+      handleDevCommand(['dev', '--prod', '--once'], {
+        convexVersion: '1.49.0',
+        realConvex: '/fake/convex/main.js',
+        resolveSupportedLocalNodeEnvOverrides: async () => ({}),
+        loadCliConfig: () => createDefaultConfig(),
+        execa: execa as never,
+      })
+    ).rejects.toThrow(
+      'requires an explicit --env-file on Convex versions before 1.50'
+    );
+    expect(execa).not.toHaveBeenCalled();
   });
 
   test('handleDevCommand applies the concave local dev contract', async () => {
@@ -1562,7 +1671,9 @@ describe('cli/commands/dev', () => {
         ],
       ]);
       expect(
-        infoMessages.some((line) => line.includes('Bootstrapping local Convex'))
+        infoMessages.some((line) =>
+          line.includes('Preparing the Convex deployment')
+        )
       ).toBe(true);
       expect(infoMessages.some((line) => line.includes('Convex ready'))).toBe(
         true
@@ -1593,9 +1704,17 @@ describe('cli/commands/dev', () => {
     );
   });
 
-  test('handleDevCommand watches convex/.env and auto-syncs local edits on backend convex', async () => {
+  test.each([
+    'implicit local',
+    'implicit token',
+    'explicit',
+  ])('handleDevCommand auto-syncs convex/.env edits to the startup target (%s)', async (mode) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-dev-env-watch-'));
     const oldCwd = process.cwd();
+    const explicit = mode === 'explicit';
+    const implicitToken = mode === 'implicit token';
+    const sourcePath = path.join(dir, '.env.work');
+    const token = 'dev:startup|fake-token';
     const onSpy = spyOn(process, 'on').mockImplementation(() => process as any);
     fs.mkdirSync(path.join(dir, 'convex', 'shared'), {
       recursive: true,
@@ -1605,14 +1724,49 @@ describe('cli/commands/dev', () => {
       'SITE_URL=http://localhost:3000\n'
     );
 
+    if (explicit) {
+      fs.writeFileSync(
+        sourcePath,
+        'CONVEX_DEPLOYMENT=dev:startup\nCONVEX_ACCOUNT=work\nUNRELATED_SECRET=do-not-copy\n'
+      );
+    }
+
+    if (implicitToken) {
+      fs.writeFileSync(
+        path.join(dir, '.env.local'),
+        `CONVEX_DEPLOYMENT_TOKEN=${token}\n`
+      );
+    }
     const watcherProcess = createPendingProcess();
     const convexProcess = createPendingProcess();
-    const syncEnvStub = mock(async () => {});
+    const syncedTargets: string[] = [];
+    const tokenDeploymentKeys: string[] = [];
+    let helperEnvPath: string | undefined;
+    const syncEnvStub = mock(
+      async ({
+        commandEnv,
+        targetArgs,
+      }: {
+        commandEnv?: Record<string, string | undefined>;
+        targetArgs: string[];
+      }) => {
+        if (implicitToken) {
+          tokenDeploymentKeys.push(
+            getAggregateBackfillDeploymentKey(targetArgs, dir, commandEnv)
+          );
+        }
+        if (explicit) {
+          helperEnvPath = path.resolve(targetArgs[1]!);
+          const contents = fs.readFileSync(helperEnvPath, 'utf8');
+          syncedTargets.push(parse(contents).CONVEX_DEPLOYMENT ?? '');
+        }
+      }
+    );
     const execaStub = mock((cmd: string, args: string[], _opts?: any): any => {
       if (cmd === 'bun' && (args[0] as string).endsWith('/watcher.ts')) {
         return watcherProcess.process;
       }
-      if (isConvexInitCommand(args)) {
+      if (isConvexInitCommand(args) || args.includes('--skip-push')) {
         return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
       }
       return convexProcess.process;
@@ -1636,7 +1790,10 @@ describe('cli/commands/dev', () => {
     process.chdir(dir);
 
     try {
-      const runPromise = handleDevCommand(['dev'], {
+      const argv = explicit ? ['dev', '--env-file', '.env.work'] : ['dev'];
+      const runPromise = handleDevCommand(argv, {
+        convexVersion: '1.51.0',
+        resolveSupportedLocalNodeEnvOverrides: async () => ({}),
         realConvex: '/fake/convex/main.js',
         execa: execaStub as any,
         generateMeta: generateMetaStub as any,
@@ -1645,13 +1802,17 @@ describe('cli/commands/dev', () => {
       } as any);
 
       await waitFor(() => syncEnvStub.mock.calls.length >= 1);
-      expect(syncEnvStub.mock.calls[0]).toEqual([
+      expect(
+        syncEnvStub.mock.calls[0]?.map(
+          ({ commandEnv: _, ...options }) => options
+        )
+      ).toEqual([
         {
           authSyncMode: 'skip',
           force: true,
           sharedDir: 'convex/shared',
           silent: true,
-          targetArgs: [],
+          targetArgs: explicit ? ['--env-file', expect.any(String)] : [],
         },
       ]);
 
@@ -1665,6 +1826,13 @@ describe('cli/commands/dev', () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 120));
 
+      if (explicit) {
+        fs.writeFileSync(
+          sourcePath,
+          'CONVEX_DEPLOYMENT=dev:edited\nCONVEX_ACCOUNT=other\n'
+        );
+      }
+
       fs.appendFileSync(
         path.join(dir, 'convex', '.env'),
         'FEATURE_FLAG=true\n',
@@ -1672,20 +1840,47 @@ describe('cli/commands/dev', () => {
       );
 
       await waitFor(() => syncEnvStub.mock.calls.length >= 2);
-      expect(syncEnvStub.mock.calls[1]).toEqual([
+      expect(
+        syncEnvStub.mock.calls[1]?.map(
+          ({ commandEnv: _, ...options }) => options
+        )
+      ).toEqual([
         {
           authSyncMode: 'auto',
           force: true,
           sharedDir: 'convex/shared',
           silent: true,
-          targetArgs: [],
+          targetArgs: explicit ? ['--env-file', expect.any(String)] : [],
         },
       ]);
 
+      if (implicitToken) {
+        expect(tokenDeploymentKeys[0]).toStartWith('deployment-token:');
+        expect(tokenDeploymentKeys[1]).toBe(tokenDeploymentKeys[0]!);
+        expect(tokenDeploymentKeys[0]).not.toContain('fake-token');
+      }
+      if (explicit) {
+        expect(syncedTargets).toEqual(['dev:startup', 'dev:startup']);
+        expect(fs.readFileSync(helperEnvPath!, 'utf8')).toContain(
+          'CONVEX_ACCOUNT=work'
+        );
+        expect(fs.readFileSync(helperEnvPath!, 'utf8')).not.toContain(
+          'UNRELATED_SECRET'
+        );
+        expect(fs.statSync(helperEnvPath!).mode & 0o777).toBe(0o600);
+        expect(fs.statSync(path.dirname(helperEnvPath!)).mode & 0o777).toBe(
+          0o700
+        );
+      }
       convexProcess.resolveExit({ exitCode: 0 });
       const exitCode = await runPromise;
       expect(exitCode).toBe(0);
+      if (explicit) {
+        expect(fs.existsSync(helperEnvPath!)).toBe(false);
+        expect(fs.readFileSync(sourcePath, 'utf8')).toContain('dev:edited');
+      }
     } finally {
+      convexProcess.resolveExit({ exitCode: 0 });
       process.chdir(oldCwd);
       onSpy.mockRestore();
     }
