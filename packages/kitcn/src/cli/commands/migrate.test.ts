@@ -179,7 +179,7 @@ describe('cli/commands/migrate', () => {
           '--url',
           'http://localhost:3210',
           'generated/server:migrationRun',
-          '{"direction":"up","batchSize":256,"allowDrift":false}',
+          '{"direction":"up","allowDrift":false}',
         ],
       },
       {
@@ -212,7 +212,7 @@ describe('cli/commands/migrate', () => {
           exitCode: 0,
           stdout:
             '🚀 Running generated/server:migrationRun\n' +
-            '   Args: {"direction":"up","batchSize":256,"allowDrift":false}\n' +
+            '   Args: {"direction":"up","allowDrift":false}\n' +
             '   URL: http://127.0.0.1:3210/api/execute\n\n' +
             '✓ Success\n\n' +
             '{\n' +
@@ -320,6 +320,55 @@ describe('cli/commands/migrate', () => {
         CONVEX_DEPLOY_KEY: 'prod:demo|secret',
       })
     );
+  });
+
+  test.each([
+    { name: 'unset', config: undefined, flags: [], expected: undefined },
+    { name: 'kitcn.json', config: 512, flags: [], expected: 512 },
+    {
+      name: '--migrations-batch-size',
+      config: 512,
+      flags: ['--migrations-batch-size', '64'],
+      expected: 64,
+    },
+  ])('handleMigrateCommand(up) sends batchSize only when set ($name)', async ({
+    config,
+    flags,
+    expected,
+  }) => {
+    const kickoffArgs: Record<string, unknown>[] = [];
+    const execaStub = mock(async (_cmd: string, args: string[]) => {
+      const json = args.find((arg) => arg.startsWith('{'));
+      if (json) {
+        kickoffArgs.push(JSON.parse(json));
+      }
+      return {
+        exitCode: 0,
+        stdout: `${JSON.stringify({ status: 'noop' })}\n`,
+        stderr: '',
+      } as any;
+    });
+
+    await withConvexDeployKey('prod:demo|secret', async () => {
+      if (config !== undefined) {
+        fs.writeFileSync(
+          'kitcn.json',
+          JSON.stringify({ deploy: { migrations: { batchSize: config } } })
+        );
+      }
+      const exitCode = await handleMigrateCommand(
+        ['migrate', 'up', '--prod', '--yes', ...flags],
+        {
+          realConvex: '/fake/convex/main.js',
+          execa: execaStub as any,
+        }
+      );
+
+      expect(exitCode).toBe(0);
+    });
+
+    expect(kickoffArgs).toHaveLength(1);
+    expect(kickoffArgs[0]?.batchSize).toBe(expected);
   });
 
   test('handleMigrateCommand(status) forwards ambient Convex deployment env for convex backend', async () => {

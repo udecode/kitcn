@@ -29,7 +29,7 @@ export type AggregateBackfillConfig = {
 export type MigrationConfig = {
   enabled: BackfillEnabled;
   wait: boolean;
-  batchSize: number;
+  batchSize?: number;
   pollIntervalMs: number;
   timeoutMs: number;
   strict: boolean;
@@ -82,7 +82,6 @@ function createDefaultConfig(): CliConfig {
   const devMigrationDefaults: MigrationConfig = {
     enabled: 'auto',
     wait: true,
-    batchSize: 256,
     pollIntervalMs: 1000,
     timeoutMs: 900_000,
     strict: false,
@@ -91,7 +90,6 @@ function createDefaultConfig(): CliConfig {
   const deployMigrationDefaults: MigrationConfig = {
     enabled: 'auto',
     wait: true,
-    batchSize: 256,
     pollIntervalMs: 1000,
     timeoutMs: 900_000,
     strict: true,

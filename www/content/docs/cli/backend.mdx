@@ -328,7 +328,7 @@ Options:
 | `--backfill-strict` / `--no-backfill-strict` | Fail deploy on timeout/backfill error |
 | `--migrations=auto\|on\|off` | Enable/disable post-deploy `migrate up` |
 | `--migrations-wait` / `--no-migrations-wait` | Wait for migration completion |
-| `--migrations-batch-size <n>` | Batch size for migration workers |
+| `--migrations-batch-size <n>` | Batch size for every migration step, over each step's own `batchSize` |
 | `--migrations-poll-ms <n>` | Poll interval while waiting for migration completion |
 | `--migrations-timeout-ms <n>` | Max migration wait duration before timeout |
 | `--migrations-strict` / `--no-migrations-strict` | Fail deploy on migration timeout/error |
@@ -627,7 +627,6 @@ export const admin = authQuery
     "migrations": {
       "enabled": "auto",
       "wait": true,
-      "batchSize": 256,
       "pollIntervalMs": 1000,
       "timeoutMs": 900000,
       "strict": false,
@@ -652,7 +651,6 @@ export const admin = authQuery
     "migrations": {
       "enabled": "auto",
       "wait": true,
-      "batchSize": 256,
       "pollIntervalMs": 1000,
       "timeoutMs": 900000,
       "strict": true,
