@@ -5840,7 +5840,6 @@ export function resolveMigrationConfig(
   const fallback: MigrationConfig = {
     enabled: 'auto',
     wait: true,
-    batchSize: 256,
     timeoutMs: 900_000,
     pollIntervalMs: 1000,
     strict: false,
@@ -6459,7 +6458,9 @@ export async function runMigrationFlow(params: {
     'generated/server:migrationRun',
     {
       direction,
-      batchSize: migrationConfig.batchSize,
+      ...(migrationConfig.batchSize !== undefined
+        ? { batchSize: migrationConfig.batchSize }
+        : {}),
       allowDrift: migrationConfig.allowDrift,
       ...(steps !== undefined ? { steps } : {}),
       ...(to !== undefined ? { to } : {}),
