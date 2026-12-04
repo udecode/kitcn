@@ -1,0 +1,9 @@
+## `@kitcn/resend`
+
+Published `@kitcn/resend@0.34.1`.
+
+## `kitcn`
+
+### Patch Changes
+
+- [#504](https://github.com/udecode/kitcn/pull/504) [`28b6682`](https://github.com/udecode/kitcn/commit/28b66826db4b344df64da5283e8b9e5f307016fd) Thanks [@ghandic](https://github.com/ghandic)! - Fix `kitcn migrate up`, `migrate down`, `deploy`, and `dev` so each migration step uses its own `batchSize`; the CLI sends a batch size only when `--migrations-batch-size` or `batchSize` in `kitcn.json` is set, and steps without a configured `batchSize` default to 128 documents per batch.
