@@ -1,0 +1,56 @@
+## `@kitcn/resend`
+
+Published `@kitcn/resend@0.35.0`.
+
+## `kitcn`
+
+### Minor Changes
+
+- [#509](https://github.com/udecode/kitcn/pull/509) [`694c83c`](https://github.com/udecode/kitcn/commit/694c83c6ef94016214159a008e9843d5d6f296d4) Thanks [@MikeyZhang75](https://github.com/MikeyZhang75)! - ## Breaking changes
+
+  - `CRPCFunctionTypeHint` and `__kitcnTypeHint` are removed from `kitcn/server`; procedures now return standard Convex `RegisteredQuery`, `RegisteredMutation`, and `RegisteredAction` types directly, so reference procedure types via `FunctionReferenceFromExport<typeof myProcedure>` or the native `internal.*` and `api.*` references from `./_generated/api`.
+  - `z.date()` inputs and outputs are now typed as `CRPCWireDate` on raw Convex `FunctionReference` signatures (`internal.*` and `api.*`); raw Convex callers (`cronJobs()`, Workpool, Workflow, `ctx.scheduler`, `ctx.run*`) bypass cRPC transformers, so pass inline `encodeWire({...})` and wrap results with `decodeWire(...)` from `kitcn/server` -- generated cRPC clients and `create<Module>Caller` / `create<Module>Handler` continue to accept and return `Date` automatically.
+  - `kitcn init` no longer writes `"staticApi": true` to default `convex.json` configs (keeping `"staticDataModel": true`), so Convex generates dynamic `_generated/api` types by default; very large backends can still opt into `"staticApi": true` manually.
+
+  ```ts
+  // Before
+  import type { CRPCFunctionTypeHint } from "kitcn/server";
+  import { createGeneratedFunctionReference } from "kitcn/server";
+
+  type MyHint = typeof myProcedure.__kitcnTypeHint;
+
+  const ref = createGeneratedFunctionReference<
+    "query",
+    "internal",
+    typeof import("./jobs/queue").forDispatch
+  >("jobs/queue:forDispatch");
+  await step.runQuery(ref, { jobIds: ["job-1"] });
+
+  // After
+  import type { FunctionReferenceFromExport } from "convex/server";
+  import { decodeWire, encodeWire } from "kitcn/server";
+  import { internal } from "./_generated/api";
+
+  type MyRef = FunctionReferenceFromExport<typeof myProcedure>;
+
+  await step.runQuery(internal.jobs.queue.forDispatch, { jobIds: ["job-1"] });
+
+  // For procedures using z.date(), pass encodeWire inline and decodeWire the result:
+  const overdue = decodeWire(
+    await step.runQuery(
+      internal.todoInternal.getUsersWithOverdueTodos,
+      encodeWire({ hoursOverdue: 24, since: new Date() })
+    )
+  );
+  ```
+
+  ## Features
+
+  - cRPC procedures now expose exact argument types, return types, and `public` / `internal` visibility on Convex's native `api.*` and `internal.*` from `./_generated/api`, including recursive `JsonValue`, inferred outputs, `.paginated()`, and `'use node'` `.tsx` actions.
+  - `CRPCWireDate`, `EncodeWireDate`, `DecodeWireDate`, and typed `encodeWire` / `decodeWire` helpers are now exported from `kitcn/server` for use in raw Convex `FunctionReference` calls.
+
+  ## Patches
+
+  - `kitcn codegen` now supports cold runs on modules that import `./_generated/api` (`api`, `internal`, and `components`) or call `encodeWire` / `decodeWire` before Convex codegen has run, and ignores exported `_generated/api` proxy references during module scanning.
+  - Fixed stacked `.input()` type inference so that redeclared keys take the latest schema type, matching runtime validation behavior.
+  - Fixed `createGenericCallerFactory` and `createGenericHandlerFactory` type inference for async direct-export procedure resolvers and strict handler function types.
