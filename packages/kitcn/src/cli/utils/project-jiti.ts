@@ -169,6 +169,70 @@ export const createGeneratedFunctionReference = (name) => ({
 });
 export const registerProcedureNameLookup = () => {};
 export const typedProcedureResolver = (_functionRef, resolver) => resolver;
+const isPlainObjectForWire = (value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+const encodeWireDateValue = (value) => {
+  if (value instanceof Date) {
+    return { __crpc: 1, t: "$date", v: value.getTime() };
+  }
+  if (Array.isArray(value)) {
+    return value.map(encodeWireDateValue);
+  }
+  if (isPlainObjectForWire(value)) {
+    const out = {};
+    for (const key of Object.keys(value)) {
+      out[key] = encodeWireDateValue(value[key]);
+    }
+    return out;
+  }
+  return value;
+};
+const decodeWireDateValue = (value) => {
+  if (Array.isArray(value)) {
+    return value.map(decodeWireDateValue);
+  }
+  if (isPlainObjectForWire(value)) {
+    const keys = Object.keys(value);
+    if (
+      keys.length === 3 &&
+      value.__crpc === 1 &&
+      value.t === "$date" &&
+      "v" in value &&
+      typeof value.v === "number"
+    ) {
+      return new Date(value.v);
+    }
+    const out = {};
+    for (const key of keys) {
+      out[key] = decodeWireDateValue(value[key]);
+    }
+    return out;
+  }
+  return value;
+};
+export const encodeWire = (value, transformer) => {
+  const custom = transformer
+    ? "input" in transformer && "output" in transformer
+      ? transformer.input
+      : transformer
+    : undefined;
+  const transformed = custom ? custom.serialize(value) : value;
+  return encodeWireDateValue(transformed);
+};
+export const decodeWire = (value, transformer) => {
+  const decoded = decodeWireDateValue(value);
+  const custom = transformer
+    ? "input" in transformer && "output" in transformer
+      ? transformer.output
+      : transformer
+    : undefined;
+  return custom ? custom.deserialize(decoded) : decoded;
+};
 export const createGeneratedRegistryRuntime = () => ({
   getCallerFactory() {
     return () => ({});

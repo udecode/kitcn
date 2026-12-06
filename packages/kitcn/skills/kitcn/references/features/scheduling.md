@@ -48,6 +48,29 @@ export default crons;
 
 **Note:** Always import `internal` from `./_generated/api`, even for functions in the same file.
 
+### Typed References for Crons, Workpool, and Workflow (Delta from parity)
+
+cRPC procedures return standard Convex `RegisteredQuery`, `RegisteredMutation`, and `RegisteredAction` values with visibility preserved, so native `internal.*` and `api.*` from `./_generated/api` work directly in `cronJobs()`, `@convex-dev/workpool`, and `@convex-dev/workflow` with exact types.
+
+```ts
+import { decodeWire, encodeWire } from 'kitcn/server';
+import { internal } from '../_generated/api';
+
+// Raw FunctionReference callers bypass cRPC transformers.
+// Pass encodeWire({...}) inline to preserve z.enum/z.literal narrowing on z.date() payloads.
+const overdue = decodeWire(
+  await step.runQuery(
+    internal.todoInternal.getUsersWithOverdueTodos,
+    encodeWire({ hoursOverdue: 24, since: new Date() })
+  )
+);
+```
+
+- Raw `FunctionReference` callers (`cronJobs()`, Workpool, Workflow, `ctx.scheduler`, `ctx.run*`) bypass cRPC transformers; procedures with `z.date()` expose `CRPCWireDate` on `internal.*` and `api.*`.
+- Pass `encodeWire({...})` inline (or type the payload variable explicitly so `z.enum`/`z.literal` fields do not widen to `string`) and wrap results with `decodeWire(...)` from `kitcn/server`.
+- With a custom `initCRPC.create({ transformer })`, pass the same transformer as the second argument: `encodeWire(payload, transformer)` / `decodeWire(result, transformer)`.
+- `createGeneratedFunctionReference` is internal codegen plumbing carrying decoded types for generated runtimes, not a wire-honest helper for raw Convex references.
+
 ### Cron Expressions
 
 | Pattern | Description |

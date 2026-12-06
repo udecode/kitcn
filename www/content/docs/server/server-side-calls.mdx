@@ -87,19 +87,22 @@ If you customize `transformer`, use the same transformer in:
 
 `Date` support stays always on; custom transformer is additive only.
 
-## `createCallerFactory` vs generated runtime factories
+## `createCallerFactory` vs generated runtime factories vs `_generated/api`
 
-There are two caller APIs, each for a different context:
+Choose the entry point that matches where the call runs:
 
-| API | Location | When to use | Transport |
-|-----|----------|-------------|-----------|
-| `createCallerFactory` | `kitcn/server` | Server-side HTTP calls (Next.js API routes, RSC) | Convex fetch APIs |
-| `create<Module>Handler(ctx)` | `convex/functions/generated/<module>.runtime.ts` | Query/mutation composition inside Convex handlers | Direct handler |
-| `create<Module>Caller(ctx)` | `convex/functions/generated/<module>.runtime.ts` | Action/HTTP composition inside Convex handlers | `runQuery`, `runMutation`, `runAction`, and `scheduler` |
+| API | Location | When to use | Transport & wire transform |
+|-----|----------|-------------|----------------------------|
+| `createCallerFactory` | `kitcn/server` | Server-side HTTP calls (Next.js API routes, RSC) | Convex fetch APIs (automatic cRPC wire transform) |
+| `create<Module>Handler(ctx)` | `convex/functions/generated/<module>.runtime.ts` | Query/mutation composition inside Convex handlers | Direct handler (automatic cRPC wire transform) |
+| `create<Module>Caller(ctx)` | `convex/functions/generated/<module>.runtime.ts` | Action/HTTP composition and `caller.schedule.*` inside Convex handlers | `runQuery`, `runMutation`, `runAction`, and `scheduler` (automatic cRPC wire transform) |
+| `internal.*` / `api.*` | `convex/functions/_generated/api` | `cronJobs()`, `@convex-dev/workpool`, `@convex-dev/workflow`, and raw Convex `FunctionReference` APIs | Raw Convex `FunctionReference` (no cRPC transformer; use `encodeWire`/`decodeWire` for `z.date()`) |
 
 Use `create<Module>Handler(ctx)` as the default inside queries and mutations.
 Use `create<Module>Caller(ctx)` in actions and HTTP routes, where handler
-factories are unavailable.
+factories are unavailable. Use native `internal.*` and `api.*` from
+`./_generated/api` when a Convex API requires a `FunctionReference` (see
+[Scheduling](/docs/server/scheduling#typed-references-for-crons-workpool-and-workflow)).
 
 
 ```ts title="convex/functions/teams.ts" showLineNumbers {3,7-9}

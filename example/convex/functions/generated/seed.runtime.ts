@@ -10,19 +10,15 @@ import {
   type GeneratedRegistryCallerForContext,
   type GeneratedRegistryHandlerForContext,
 } from 'kitcn/server';
-import type {
-  api as generatedApi,
-  internal as generatedInternal,
-} from '../_generated/api';
 import type { ActionCtx, MutationCtx, QueryCtx } from './server';
 import type { OrmTriggerContext } from 'kitcn/orm';
 
 const procedureRegistry = {
-  "cleanupSeedData": ["mutation", typedProcedureResolver(createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["seed"]["cleanupSeedData"]>("seed:cleanupSeedData"), () => (require("../seed") as Record<string, unknown>)["cleanupSeedData"])],
-  "generateSamples": ["action", typedProcedureResolver(createGeneratedFunctionReference<"action", "public", typeof generatedApi["seed"]["generateSamples"]>("seed:generateSamples"), () => (require("../seed") as Record<string, unknown>)["generateSamples"])],
-  "generateSamplesBatch": ["mutation", typedProcedureResolver(createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["seed"]["generateSamplesBatch"]>("seed:generateSamplesBatch"), () => (require("../seed") as Record<string, unknown>)["generateSamplesBatch"])],
-  "seed": ["mutation", typedProcedureResolver(createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["seed"]["seed"]>("seed:seed"), () => (require("../seed") as Record<string, unknown>)["seed"])],
-  "seedUsers": ["mutation", typedProcedureResolver(createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["seed"]["seedUsers"]>("seed:seedUsers"), () => (require("../seed") as Record<string, unknown>)["seedUsers"])],
+  "cleanupSeedData": ["mutation", typedProcedureResolver(createGeneratedFunctionReference<"mutation", "internal", typeof import("../seed").cleanupSeedData>("seed:cleanupSeedData"), () => (require("../seed") as Record<string, unknown>)["cleanupSeedData"])],
+  "generateSamples": ["action", typedProcedureResolver(createGeneratedFunctionReference<"action", "public", typeof import("../seed").generateSamples>("seed:generateSamples"), () => (require("../seed") as Record<string, unknown>)["generateSamples"])],
+  "generateSamplesBatch": ["mutation", typedProcedureResolver(createGeneratedFunctionReference<"mutation", "internal", typeof import("../seed").generateSamplesBatch>("seed:generateSamplesBatch"), () => (require("../seed") as Record<string, unknown>)["generateSamplesBatch"])],
+  "seed": ["mutation", typedProcedureResolver(createGeneratedFunctionReference<"mutation", "internal", typeof import("../seed").seed>("seed:seed"), () => (require("../seed") as Record<string, unknown>)["seed"])],
+  "seedUsers": ["mutation", typedProcedureResolver(createGeneratedFunctionReference<"mutation", "internal", typeof import("../seed").seedUsers>("seed:seedUsers"), () => (require("../seed") as Record<string, unknown>)["seedUsers"])],
 } as const;
 
   const handlerRegistry = procedureRegistry;
