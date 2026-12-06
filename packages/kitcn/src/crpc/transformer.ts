@@ -385,20 +385,117 @@ export const getTransformer = (
 };
 
 /**
+ * Tagged wire format produced by the built-in Date codec.
+ */
+export type CRPCWireDate = {
+  readonly __crpc: 1;
+  readonly t: '$date';
+  readonly v: number;
+};
+
+type BuiltinWireLeaf =
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | undefined
+  | null
+  | ArrayBuffer
+  | ArrayBufferView
+  | RegExp
+  | URL
+  | Error
+  | Map<any, any>
+  | Set<any>
+  | ((...args: any[]) => any);
+
+/**
+ * Recursively replace `Date` with `CRPCWireDate` across plain objects, arrays,
+ * and tuples while leaving built-in leaves and branded primitives untouched.
+ */
+export type EncodeWireDate<T> = [T] extends [never]
+  ? never
+  : 0 extends 1 & T
+    ? T
+    : T extends Date
+      ? CRPCWireDate
+      : T extends BuiltinWireLeaf
+        ? T
+        : T extends readonly (infer U)[]
+          ? number extends T['length']
+            ? T extends
+                | readonly [unknown, ...unknown[]]
+                | readonly [...unknown[], unknown]
+              ? { [K in keyof T]: EncodeWireDate<T[K]> }
+              : T extends unknown[]
+                ? EncodeWireDate<U>[]
+                : readonly EncodeWireDate<U>[]
+            : { [K in keyof T]: EncodeWireDate<T[K]> }
+          : T extends object
+            ? { [K in keyof T]: EncodeWireDate<T[K]> }
+            : T;
+
+/**
+ * Recursively restore `CRPCWireDate` back to `Date` across plain objects,
+ * arrays, and tuples while keeping already-decoded `Date` and built-in leaves
+ * invariant.
+ */
+export type DecodeWireDate<T> = [T] extends [never]
+  ? never
+  : 0 extends 1 & T
+    ? T
+    : T extends Date
+      ? Date
+      : T extends CRPCWireDate
+        ? keyof T extends keyof CRPCWireDate
+          ? Date
+          : { [K in keyof T]: DecodeWireDate<T[K]> }
+        : T extends BuiltinWireLeaf
+          ? T
+          : T extends readonly (infer U)[]
+            ? number extends T['length']
+              ? T extends
+                  | readonly [unknown, ...unknown[]]
+                  | readonly [...unknown[], unknown]
+                ? { [K in keyof T]: DecodeWireDate<T[K]> }
+                : T extends unknown[]
+                  ? DecodeWireDate<U>[]
+                  : readonly DecodeWireDate<U>[]
+              : { [K in keyof T]: DecodeWireDate<T[K]> }
+            : T extends object
+              ? { [K in keyof T]: DecodeWireDate<T[K]> }
+              : T;
+
+/**
  * Encode request payloads (input direction).
  */
-export const encodeWire = (
+export function encodeWire<T>(value: T): EncodeWireDate<T>;
+export function encodeWire(
+  value: unknown,
+  transformer: DataTransformerOptions | undefined
+): unknown;
+export function encodeWire(
   value: unknown,
   transformer?: DataTransformerOptions
-): unknown => getTransformer(transformer).input.serialize(value);
+): unknown {
+  return getTransformer(transformer).input.serialize(value);
+}
 
 /**
  * Decode response payloads (output direction).
  */
-export const decodeWire = (
+export function decodeWire<T>(value: T): DecodeWireDate<T>;
+export function decodeWire(
+  value: unknown,
+  transformer: DataTransformerOptions | undefined
+): unknown;
+export function decodeWire(
   value: unknown,
   transformer?: DataTransformerOptions
-): unknown => getTransformer(transformer).output.deserialize(value);
+): unknown {
+  return getTransformer(transformer).output.deserialize(value);
+}
 
 /**
  * Exposed identity transformer for advanced composition.

@@ -6,34 +6,38 @@ import type {
   RegisteredQuery,
 } from 'convex/server';
 import { getFunctionName, makeFunctionReference } from 'convex/server';
-import type { CRPCFunctionTypeHint } from './builder';
+import type { DecodeWireDate } from '../crpc/transformer';
 
 type ApiFunctionType = 'query' | 'mutation' | 'action';
 type GeneratedFunctionVisibility = 'public' | 'internal';
 
-type InferArgsFromExport<TExport> =
-  TExport extends CRPCFunctionTypeHint<infer TArgs, any>
+type RawArgsFromExport<TExport> =
+  TExport extends FunctionReference<any, any, infer TArgs, any>
     ? TArgs
-    : TExport extends FunctionReference<any, any, infer TArgs, any>
+    : TExport extends RegisteredQuery<any, infer TArgs, any>
       ? TArgs
-      : TExport extends
-            | RegisteredQuery<any, infer TArgs, any>
-            | RegisteredMutation<any, infer TArgs, any>
-            | RegisteredAction<any, infer TArgs, any>
+      : TExport extends RegisteredMutation<any, infer TArgs, any>
         ? TArgs
-        : never;
+        : TExport extends RegisteredAction<any, infer TArgs, any>
+          ? TArgs
+          : never;
 
-type InferReturnFromExport<TExport> =
-  TExport extends CRPCFunctionTypeHint<any, infer TReturn>
+type RawReturnFromExport<TExport> =
+  TExport extends FunctionReference<any, any, any, infer TReturn>
     ? Awaited<TReturn>
-    : TExport extends FunctionReference<any, any, any, infer TReturn>
+    : TExport extends RegisteredQuery<any, any, infer TReturn>
       ? Awaited<TReturn>
-      : TExport extends
-            | RegisteredQuery<any, any, infer TReturn>
-            | RegisteredMutation<any, any, infer TReturn>
-            | RegisteredAction<any, any, infer TReturn>
+      : TExport extends RegisteredMutation<any, any, infer TReturn>
         ? Awaited<TReturn>
-        : never;
+        : TExport extends RegisteredAction<any, any, infer TReturn>
+          ? Awaited<TReturn>
+          : never;
+
+type InferArgsFromExport<TExport> = DecodeWireDate<RawArgsFromExport<TExport>>;
+
+type InferReturnFromExport<TExport> = DecodeWireDate<
+  RawReturnFromExport<TExport>
+>;
 
 type CoerceArgs<TArgs> = TArgs extends DefaultFunctionArgs
   ? TArgs

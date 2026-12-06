@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getFunctionName } from 'convex/server';
+import { build as esbuild } from 'esbuild';
 import { createDisabledAuthRuntime } from '../auth/generated-contract-disabled';
 import {
   generateMeta,
@@ -17,6 +18,7 @@ const TABLE_DEFINITION_ERROR =
 
 const RESERVED_HTTP_NAMESPACE_ERROR = /root "http" namespace is reserved/i;
 const RESERVED_RUNTIME_NAMESPACE_ERROR = /reserved runtime caller namespace/i;
+const USE_NODE_DIRECTIVE_RE = /^\s*['"]use node['"]\s*;?/m;
 const HASHED_RUNTIME_CALLER_RE =
   /export function createFooBarPlugins_[0-9a-f]{6}Caller<TCtx extends ProcedureCallerContext>\(/;
 
@@ -1176,10 +1178,10 @@ describe('cli/codegen', () => {
         'createGenericHandlerFactory'
       );
       expect(serverRuntimeGenerated).toContain(
-        'createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["generated"]["server"]["scheduledMutationBatch"]>("generated/server:scheduledMutationBatch")'
+        'createGeneratedFunctionReference<"mutation", "internal", typeof import("./server").scheduledMutationBatch>("generated/server:scheduledMutationBatch")'
       );
       expect(serverRuntimeGenerated).toContain(
-        'createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["generated"]["server"]["scheduledDelete"]>("generated/server:scheduledDelete")'
+        'createGeneratedFunctionReference<"mutation", "internal", typeof import("./server").scheduledDelete>("generated/server:scheduledDelete")'
       );
       expect(aggregateRuntimeGenerated).toContain(
         'createGeneratedFunctionReference<"mutation", "internal", typeof import("./aggregate").aggregateBackfill>("generated/aggregate:aggregateBackfill")'
@@ -1191,22 +1193,22 @@ describe('cli/codegen', () => {
         'createGeneratedFunctionReference<"query", "internal", typeof import("./aggregate").aggregateBackfillStatus>("generated/aggregate:aggregateBackfillStatus")'
       );
       expect(serverRuntimeGenerated).toContain(
-        'createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["generated"]["server"]["migrationRun"]>("generated/server:migrationRun")'
+        'createGeneratedFunctionReference<"mutation", "internal", typeof import("./server").migrationRun>("generated/server:migrationRun")'
       );
       expect(serverRuntimeGenerated).toContain(
-        'createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["generated"]["server"]["migrationRunChunk"]>("generated/server:migrationRunChunk")'
+        'createGeneratedFunctionReference<"mutation", "internal", typeof import("./server").migrationRunChunk>("generated/server:migrationRunChunk")'
       );
       expect(serverRuntimeGenerated).toContain(
-        'createGeneratedFunctionReference<"query", "internal", typeof generatedInternal["generated"]["server"]["migrationStatus"]>("generated/server:migrationStatus")'
+        'createGeneratedFunctionReference<"query", "internal", typeof import("./server").migrationStatus>("generated/server:migrationStatus")'
       );
       expect(serverRuntimeGenerated).toContain(
-        'createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["generated"]["server"]["migrationCancel"]>("generated/server:migrationCancel")'
+        'createGeneratedFunctionReference<"mutation", "internal", typeof import("./server").migrationCancel>("generated/server:migrationCancel")'
       );
       expect(serverRuntimeGenerated).toContain(
-        'createGeneratedFunctionReference<"mutation", "internal", typeof generatedInternal["generated"]["server"]["resetChunk"]>("generated/server:resetChunk")'
+        'createGeneratedFunctionReference<"mutation", "internal", typeof import("./server").resetChunk>("generated/server:resetChunk")'
       );
       expect(serverRuntimeGenerated).toContain(
-        'createGeneratedFunctionReference<"action", "internal", typeof generatedInternal["generated"]["server"]["reset"]>("generated/server:reset")'
+        'createGeneratedFunctionReference<"action", "internal", typeof import("./server").reset>("generated/server:reset")'
       );
       expect(nestedRuntimeGenerated).toContain(
         "import type { ActionCtx, MutationCtx, QueryCtx } from '../server';"
@@ -1526,7 +1528,7 @@ describe('cli/codegen', () => {
     }
   });
 
-  test('generateMeta avoids self-import type cycles in module runtime files', async () => {
+  test('generateMeta routes self-importing runtimes via _generated/api only when staticApi is enabled', async () => {
     const dir = mkTempDir();
     const oldCwd = process.cwd();
 
@@ -1557,6 +1559,7 @@ describe('cli/codegen', () => {
         `.trim()
       );
 
+      // Dynamic default (staticApi omitted): emit direct module imports to avoid fullApi cycles
       await generateMeta(undefined, { silent: true });
 
       const runtimeFile = path.join(
@@ -1565,31 +1568,50 @@ describe('cli/codegen', () => {
         'generated',
         'foo.runtime.ts'
       );
-      const runtimeGenerated = fs.readFileSync(runtimeFile, 'utf-8');
+      const dynamicRuntime = fs.readFileSync(runtimeFile, 'utf-8');
+      expect(dynamicRuntime).not.toContain('../_generated/api');
+      expect(dynamicRuntime).toContain(
+        'createGeneratedFunctionReference<"query", "public", typeof import("../foo").detail>("foo:detail")'
+      );
+      expect(dynamicRuntime).toContain(
+        'createGeneratedFunctionReference<"query", "public", typeof import("../foo").list>("foo:list")'
+      );
 
-      expect(runtimeGenerated).toContain(
+      // Opt-in staticApi: true: route self-importing runtimes via ../_generated/api
+      writeFile(
+        path.join(dir, 'convex.json'),
+        JSON.stringify({ codegen: { staticApi: true } })
+      );
+      await generateMeta(undefined, { silent: true });
+
+      const staticRuntime = fs.readFileSync(runtimeFile, 'utf-8');
+      expect(staticRuntime).toContain(
         "import type { api as generatedApi } from '../_generated/api';"
       );
-      expect(runtimeGenerated).toContain(
+      expect(staticRuntime).toContain(
         'createGeneratedFunctionReference<"query", "public", typeof generatedApi["foo"]["detail"]>("foo:detail")'
       );
-      expect(runtimeGenerated).toContain(
+      expect(staticRuntime).toContain(
         'createGeneratedFunctionReference<"query", "public", typeof generatedApi["foo"]["list"]>("foo:list")'
       );
-      expect(runtimeGenerated).not.toContain('typeof import("../foo").detail');
-      expect(runtimeGenerated).not.toContain('typeof import("../foo").list');
+      expect(staticRuntime).not.toContain('typeof import("../foo").detail');
+      expect(staticRuntime).not.toContain('typeof import("../foo").list');
     } finally {
       process.chdir(oldCwd);
     }
   });
 
-  test('generateMeta only imports the generated api roots a module actually uses', async () => {
+  test('generateMeta only imports the generated api roots a module actually uses under staticApi', async () => {
     const dir = mkTempDir();
     const oldCwd = process.cwd();
 
     process.chdir(dir);
     try {
       writeScopedFixture(dir);
+      writeFile(
+        path.join(dir, 'convex.json'),
+        JSON.stringify({ codegen: { staticApi: true } })
+      );
       writeFile(
         path.join(dir, 'convex', 'pub.ts'),
         `
@@ -1647,6 +1669,182 @@ describe('cli/codegen', () => {
       );
     } finally {
       process.chdir(oldCwd);
+    }
+  });
+
+  test('generateMeta parses cold _generated/api imports (internal, components, encodeWire) without node_modules/convex', async () => {
+    const dir = mkTempDir();
+    const oldCwd = process.cwd();
+
+    process.chdir(dir);
+    try {
+      // Cold project: no node_modules/convex and only api.d.ts (no runtime api.js)
+      writeFile(
+        path.join(dir, 'convex', '_generated', 'api.d.ts'),
+        'export declare const api: any; export declare const internal: any; export declare const components: any;'
+      );
+      writeFile(
+        path.join(dir, 'convex', 'jobs', 'workflow.ts'),
+        `
+        import { decodeWire, encodeWire } from 'kitcn/server';
+        import { api, components, internal } from '../_generated/api.js';
+
+        const fnSym = Symbol.for('functionName');
+        const refSym = Symbol.for('toReferencePath');
+
+        const encoded = encodeWire({ since: new Date('2026-06-01T00:00:00.000Z') });
+        if (encoded.since?.__crpc !== 1 || encoded.since?.t !== '$date') {
+          throw new Error('encodeWire shim did not encode Date');
+        }
+        const decoded = decodeWire(encoded);
+        if (!(decoded.since instanceof Date)) {
+          throw new Error('decodeWire shim did not restore Date');
+        }
+        if (internal.jobs.workflow.run[fnSym] !== 'jobs/workflow:run') {
+          throw new Error('internal placeholder returned wrong functionName');
+        }
+        if (api.jobs.workflow.default[fnSym] !== 'jobs/workflow') {
+          throw new Error('default export placeholder returned wrong functionName');
+        }
+        if (
+          Object.prototype.toString.call(internal.jobs.workflow.run) !==
+          '[object FunctionReference]'
+        ) {
+          throw new Error('placeholder missing FunctionReference toStringTag');
+        }
+        if (
+          components.workflow.lib.start[refSym] !==
+          '_reference/childComponent/workflow/lib/start'
+        ) {
+          throw new Error('components placeholder returned wrong toReferencePath');
+        }
+
+        export const run = {
+          _crpcMeta: { type: 'mutation', internal: true },
+        };
+        `.trim()
+      );
+
+      await generateMeta(undefined, { silent: true });
+
+      const runtimeFile = path.join(
+        dir,
+        'convex',
+        'generated',
+        'jobs',
+        'workflow.runtime.ts'
+      );
+      expect(fs.existsSync(runtimeFile)).toBe(true);
+      expect(fs.readFileSync(runtimeFile, 'utf-8')).toContain(
+        '"jobs/workflow:run"'
+      );
+    } finally {
+      process.chdir(oldCwd);
+    }
+  });
+
+  test('generateMeta parses cold crons.ts calling real cronJobs().interval() with encodeWire(Date)', async () => {
+    const dir = mkTempDir();
+    const oldCwd = process.cwd();
+    const repoConvexPkg = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../../node_modules/convex'
+    );
+
+    process.chdir(dir);
+    try {
+      fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
+      fs.symlinkSync(repoConvexPkg, path.join(dir, 'node_modules', 'convex'));
+
+      writeFile(
+        path.join(dir, 'convex', 'crons.ts'),
+        `
+        import { cronJobs } from 'convex/server';
+        import { encodeWire } from 'kitcn/server';
+        import { internal } from './_generated/api';
+
+        const crons = cronJobs();
+        crons.interval(
+          'dispatch',
+          { minutes: 5 },
+          internal.jobs.dispatch,
+          encodeWire({ since: new Date('2026-06-01T00:00:00.000Z') })
+        );
+
+        export const ping = {
+          _crpcMeta: { type: 'query', internal: true },
+        };
+        export default crons;
+        `.trim()
+      );
+
+      await generateMeta(undefined, { silent: true });
+
+      expect(
+        fs.existsSync(path.join(dir, 'convex', 'generated', 'crons.runtime.ts'))
+      ).toBe(true);
+    } finally {
+      process.chdir(oldCwd);
+    }
+  });
+
+  test('generateMeta ignores exported _generated/api proxy references in cold and warm modules', async () => {
+    const repoConvexPkg = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../../node_modules/convex'
+    );
+
+    for (const withRealConvex of [false, true]) {
+      const dir = mkTempDir();
+      const oldCwd = process.cwd();
+      process.chdir(dir);
+      try {
+        if (withRealConvex) {
+          fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
+          fs.symlinkSync(
+            repoConvexPkg,
+            path.join(dir, 'node_modules', 'convex')
+          );
+          writeFile(
+            path.join(dir, 'convex', '_generated', 'api.js'),
+            `
+            import { anyApi, componentsGeneric } from 'convex/server';
+            export const api = anyApi;
+            export const internal = anyApi;
+            export const components = componentsGeneric();
+            `.trim()
+          );
+        }
+        writeFile(
+          path.join(dir, 'convex', 'workflows.ts'),
+          `
+          import { api, components, internal } from './_generated/api';
+
+          export const dispatchRef = internal.jobs.dispatch;
+          export const publicRef = api.jobs.list;
+          export const wf = components.workflow;
+          export const ping = {
+            _crpcMeta: { type: 'query', internal: true },
+          };
+          `.trim()
+        );
+
+        await generateMeta(undefined, { silent: true });
+
+        const runtimeFile = path.join(
+          dir,
+          'convex',
+          'generated',
+          'workflows.runtime.ts'
+        );
+        const runtimeGenerated = fs.readFileSync(runtimeFile, 'utf-8');
+        expect(runtimeGenerated).toContain('"workflows:ping"');
+        expect(runtimeGenerated).not.toContain('dispatchRef');
+        expect(runtimeGenerated).not.toContain('publicRef');
+        expect(runtimeGenerated).not.toContain('"wf"');
+      } finally {
+        process.chdir(oldCwd);
+      }
     }
   });
 
@@ -6193,6 +6391,90 @@ export default createHttpRouter({}, router({}));
     } finally {
       process.chdir(oldCwd);
     }
+  });
+
+  test('V8 isolate crons entry importing internal ref to use-node tsx action bundles with zero target-module inputs', async () => {
+    const repoRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../..'
+    );
+    const exampleFunctionsDir = path.join(
+      repoRoot,
+      'example',
+      'convex',
+      'functions'
+    );
+    const emailActionPath = path.join(
+      exampleFunctionsDir,
+      'plugins',
+      'email.tsx'
+    );
+    expect(fs.readFileSync(emailActionPath, 'utf8')).toMatch(
+      USE_NODE_DIRECTIVE_RE
+    );
+
+    const apiImportPath = path.join(exampleFunctionsDir, '_generated', 'api');
+    const virtualEntryKey = path.relative(
+      repoRoot,
+      path.join(exampleFunctionsDir, 'crons.ts')
+    );
+    const result = await esbuild({
+      absWorkingDir: repoRoot,
+      stdin: {
+        contents: `
+          import { cronJobs } from 'convex/server';
+          import { internal } from ${JSON.stringify(apiImportPath)};
+
+          const crons = cronJobs();
+          crons.interval(
+            'digest',
+            { hours: 24 },
+            internal.plugins.email.sendTemplatedEmail,
+            {
+              to: 'user@example.com',
+              subject: 'Daily digest',
+              title: 'Daily digest',
+              body: 'Summary',
+            }
+          );
+          export default crons;
+        `,
+        resolveDir: exampleFunctionsDir,
+        sourcefile: 'crons.ts',
+        loader: 'ts',
+      },
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      target: 'esnext',
+      write: false,
+      metafile: true,
+    });
+
+    expect(result.errors).toEqual([]);
+    const inputPaths = Object.keys(result.metafile.inputs);
+    expect(
+      inputPaths.some((filePath) => filePath.endsWith('_generated/api.js'))
+    ).toBe(true);
+    expect(
+      inputPaths.some((filePath) => filePath.includes('plugins/email'))
+    ).toBe(false);
+    expect(
+      inputPaths.some((filePath) => filePath.includes('.runtime.ts'))
+    ).toBe(false);
+    let checkedRealInputs = 0;
+    for (const inputFile of inputPaths) {
+      if (inputFile === virtualEntryKey) {
+        continue;
+      }
+      const absoluteInput = path.resolve(repoRoot, inputFile);
+      expect(fs.existsSync(absoluteInput)).toBe(true);
+      expect(fs.readFileSync(absoluteInput, 'utf8')).not.toMatch(
+        USE_NODE_DIRECTIVE_RE
+      );
+      checkedRealInputs += 1;
+    }
+    expect(checkedRealInputs).toBeGreaterThan(0);
   });
 
   test('codegen no longer contains plugin codegen/lockfile reconciliation paths', () => {

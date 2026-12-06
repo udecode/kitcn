@@ -523,49 +523,51 @@ export const runCoverageProbe = privateMutation
     return runProbe(probes[input.id]);
   });
 
-export const runCoverage = authAction.action(async ({ ctx }) => {
-  const caller = createRatelimitDemoCaller(ctx);
+export const runCoverage = authAction.action(
+  async ({ ctx }): Promise<RatelimitCoverageSnapshot> => {
+    const caller = createRatelimitDemoCaller(ctx);
 
-  const entries = await Promise.all(
-    RATELIMIT_COVERAGE_DEFINITIONS.map(async (definition) => {
-      if (!RATELIMIT_LIVE_PROBE_IDS.has(definition.id)) {
-        return {
-          ...definition,
-          probe: createStaticProbeResult(definition),
-        };
-      }
+    const entries = await Promise.all(
+      RATELIMIT_COVERAGE_DEFINITIONS.map(async (definition) => {
+        if (!RATELIMIT_LIVE_PROBE_IDS.has(definition.id)) {
+          return {
+            ...definition,
+            probe: createStaticProbeResult(definition),
+          };
+        }
 
-      try {
-        const probe = await caller.runCoverageProbe({
-          id: definition.id,
-          userId: ctx.userId,
-        });
-        return {
-          ...definition,
-          probe,
-        };
-      } catch (error) {
-        return {
-          ...definition,
-          probe: {
-            ok: false,
-            elapsedMs: 0,
-            error: asErrorMessage(error),
-            errorCode: 'PROBE_FAILED',
-          } satisfies ProbeResult,
-        };
-      }
-    })
-  );
+        try {
+          const probe = await caller.runCoverageProbe({
+            id: definition.id,
+            userId: ctx.userId,
+          });
+          return {
+            ...definition,
+            probe,
+          };
+        } catch (error) {
+          return {
+            ...definition,
+            probe: {
+              ok: false,
+              elapsedMs: 0,
+              error: asErrorMessage(error),
+              errorCode: 'PROBE_FAILED',
+            } satisfies ProbeResult,
+          };
+        }
+      })
+    );
 
-  const validated = entries.filter(matchesExpected).length;
-  const total = entries.length;
+    const validated = entries.filter(matchesExpected).length;
+    const total = entries.length;
 
-  return {
-    generatedAt: new Date().toISOString(),
-    entries,
-    summary: buildSummary(entries),
-    validated,
-    total,
-  } satisfies RatelimitCoverageSnapshot;
-});
+    return {
+      generatedAt: new Date().toISOString(),
+      entries,
+      summary: buildSummary(entries),
+      validated,
+      total,
+    };
+  }
+);

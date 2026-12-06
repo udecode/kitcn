@@ -233,7 +233,7 @@ convex/lib/             # backend helpers (not deployed as API)
 convex/shared/          # shared types/meta imported by client
 ```
 
-### 3.4 Configure Convex functions path and static codegen
+### 3.4 Configure Convex functions path and codegen
 
 **Create:** `convex.json`
 
@@ -241,11 +241,12 @@ convex/shared/          # shared types/meta imported by client
 {
   "functions": "convex/functions",
   "codegen": {
-    "staticApi": true,
     "staticDataModel": true
   }
 }
 ```
+
+Omit `"staticApi": true` by default so Convex generates dynamic `_generated/api` types with exact TypeScript inference for cRPC procedures (including recursive `JsonValue`, `CRPCWireDate`, and omitted `.output(...)` return types). Only opt into `"staticApi": true` on very large backends where typecheck latency outweighs losing inferred types on `_generated/api` (it widens recursive `JsonValue` and procedures without `.output(...)` to `any`).
 
 ### 3.5 Configure TypeScript aliases and strict function typing
 

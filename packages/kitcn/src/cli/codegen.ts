@@ -623,10 +623,11 @@ function getRuntimeApiTypesImportPath(
 function moduleUsesOwnGeneratedRuntime(
   fileCache: CodegenFileCache,
   functionsDir: string,
-  moduleName: string
+  moduleName: string,
+  useStaticApi: boolean
 ): boolean {
-  if (moduleName === 'generated/server') {
-    return true;
+  if (!useStaticApi) {
+    return false;
   }
 
   const moduleFilePath = path.join(functionsDir, `${moduleName}.ts`);
@@ -639,7 +640,10 @@ function moduleUsesOwnGeneratedRuntime(
     normalizeImportPath(
       path.relative(
         path.dirname(moduleFilePath),
-        path.join(functionsDir, 'generated', `${moduleName}.runtime`)
+        getGeneratedRuntimeOutputFile(functionsDir, moduleName).replace(
+          TS_EXTENSION_RE,
+          ''
+        )
       )
     )
   );
@@ -1024,10 +1028,71 @@ export function writeRuntimePlaceholder(
   return placeholderFile;
 }
 
+const CONVEX_GENERATED_API_PLACEHOLDER_SOURCE = `const functionName = Symbol.for('functionName');
+const toReferencePath = Symbol.for('toReferencePath');
+
+function createApi(pathParts: string[] = []): Record<string, unknown> {
+  return new Proxy(
+    {},
+    {
+      get(_, prop) {
+        if (typeof prop === 'string') {
+          return createApi([...pathParts, prop]);
+        }
+        if (prop === functionName) {
+          if (pathParts.length < 2) {
+            const found = ['api', ...pathParts].join('.');
+            throw new Error(
+              \`API path is expected to be of the form \\\`api.moduleName.functionName\\\`. Found: \\\`\${found}\\\`\`
+            );
+          }
+          const modulePath = pathParts.slice(0, -1).join('/');
+          const exportName = pathParts[pathParts.length - 1];
+          return exportName === 'default'
+            ? modulePath
+            : \`\${modulePath}:\${exportName}\`;
+        }
+        if (prop === Symbol.toStringTag) {
+          return 'FunctionReference';
+        }
+        return undefined;
+      },
+    }
+  );
+}
+
+function createComponents(pathParts: string[] = []): Record<string, unknown> {
+  return new Proxy(
+    {},
+    {
+      get(_, prop) {
+        if (typeof prop === 'string') {
+          return createComponents([...pathParts, prop]);
+        }
+        if (prop === toReferencePath) {
+          if (pathParts.length < 1) {
+            const found = ['components', ...pathParts].join('.');
+            throw new Error(
+              \`API path is expected to be of the form \\\`components.childComponent.functionName\\\`. Found: \\\`\${found}\\\`\`
+            );
+          }
+          return \`_reference/childComponent/\${pathParts.join('/')}\`;
+        }
+        return undefined;
+      },
+    }
+  );
+}
+
+export const api = createApi();
+export const internal = createApi();
+export const components = createComponents();
+`;
+
 /**
- * Missing runtimes resolve to content-addressed placeholders under
- * `node_modules/.kitcn`, never inside the functions dir, where a co-running
- * `convex dev` would redeploy.
+ * Missing runtimes and cold Convex `_generated/api` imports resolve to
+ * content-addressed placeholders under `node_modules/.kitcn`, never inside the
+ * functions dir, where a co-running `convex dev` would redeploy.
  */
 function registerRuntimePlaceholders(
   functionsDir: string,
@@ -1050,6 +1115,9 @@ function registerRuntimePlaceholders(
   const foldCase = isCaseInsensitiveDir(canonicalFunctionsDir)
     ? (filePath: string) => filePath.toLowerCase()
     : (filePath: string) => filePath;
+  const convexGeneratedApiFile = foldCase(
+    path.join(canonicalFunctionsDir, '_generated', 'api')
+  );
   const moduleNameByRuntimeFile = new Map(
     moduleNames.map((moduleName) => [
       foldCase(
@@ -1076,13 +1144,22 @@ function registerRuntimePlaceholders(
       RUNTIME_IMPORT_EXTENSION_RE,
       ''
     );
-    const moduleName = moduleNameByRuntimeFile.get(foldCase(runtimeFile));
     if (
-      moduleName === undefined ||
       RUNTIME_SOURCE_EXTENSIONS.some((extension) =>
         fs.existsSync(`${runtimeFile}${extension}`)
       )
     ) {
+      return;
+    }
+    const foldedRuntimeFile = foldCase(runtimeFile);
+    if (foldedRuntimeFile === convexGeneratedApiFile) {
+      return writeRuntimePlaceholder(
+        placeholdersDir,
+        CONVEX_GENERATED_API_PLACEHOLDER_SOURCE
+      );
+    }
+    const moduleName = moduleNameByRuntimeFile.get(foldedRuntimeFile);
+    if (moduleName === undefined) {
       return;
     }
     return writeRuntimePlaceholder(
@@ -1687,7 +1764,8 @@ function emitGeneratedModuleRuntimeFile(
       callerExportName: string;
       handlerExportName: string;
     }
-  >
+  >,
+  useStaticApi = false
 ): string {
   const { callerExportName, handlerExportName } =
     runtimeExportNames?.get(moduleName) ??
@@ -1695,7 +1773,8 @@ function emitGeneratedModuleRuntimeFile(
   const useGeneratedApiTypes = moduleUsesOwnGeneratedRuntime(
     fileCache,
     functionsDir,
-    moduleName
+    moduleName,
+    useStaticApi
   );
   const runtimeApiTypesImportPath = useGeneratedApiTypes
     ? getRuntimeApiTypesImportPath(outputFile, functionsDir)
@@ -2138,16 +2217,25 @@ function shouldSuppressHttpParseWarning(error: unknown): boolean {
   return MISSING_KITCN_IMPORT_RE.test(String(error));
 }
 
-export function getConvexConfig(sharedDir?: string): {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function resolveConvexConfig(sharedDir?: string): {
   functionsDir: string;
   outputFile: string;
+  useStaticApi: boolean;
 } {
   const convexConfigPath = path.join(process.cwd(), 'convex.json');
-  const convexConfig = fs.existsSync(convexConfigPath)
+  const parsed = fs.existsSync(convexConfigPath)
     ? JSON.parse(fs.readFileSync(convexConfigPath, 'utf-8'))
     : {};
+  const convexConfig = isRecord(parsed) ? parsed : {};
   // convex.json "functions" is the path to functions dir, default is "convex"
-  const functionsDir = convexConfig.functions || 'convex';
+  const functionsDir =
+    typeof convexConfig.functions === 'string' && convexConfig.functions
+      ? convexConfig.functions
+      : 'convex';
   const functionsDirPath = path.join(process.cwd(), functionsDir);
 
   // Default: convex/shared/api.ts, or custom sharedDir/api.ts
@@ -2156,11 +2244,22 @@ export function getConvexConfig(sharedDir?: string): {
     sharedDir || 'convex/shared',
     'api.ts'
   );
+  const codegen = convexConfig.codegen;
+  const useStaticApi = isRecord(codegen) && codegen.staticApi === true;
 
   return {
     functionsDir: functionsDirPath,
     outputFile,
+    useStaticApi,
   };
+}
+
+export function getConvexConfig(sharedDir?: string): {
+  functionsDir: string;
+  outputFile: string;
+} {
+  const { functionsDir, outputFile } = resolveConvexConfig(sharedDir);
+  return { functionsDir, outputFile };
 }
 
 /** HTTP route definition from _crpcHttpRoute */
@@ -2242,28 +2341,37 @@ async function parseModuleRuntime(
     // Skip private exports
     if (name.startsWith('_')) continue;
 
-    // Check if this is a cRPC function with metadata
+    // Check if this is a cRPC function with metadata. Validate concrete string
+    // values so recursive Proxy exports (like Convex `internal.*` or
+    // `components.*`) are ignored instead of treated as procedures.
     const meta = (value as any)?._crpcMeta as CRPCMeta | undefined;
+    const procedureType =
+      meta?.type === 'query' ||
+      meta?.type === 'mutation' ||
+      meta?.type === 'action'
+        ? meta.type
+        : undefined;
 
-    if (meta?.type) {
+    if (procedureType) {
+      const isInternal = meta?.internal === true;
       procedures.push({
         exportName: name,
-        internal: Boolean(meta.internal),
-        type: meta.type,
+        internal: isInternal,
+        type: procedureType,
       });
 
       // Skip internal functions
-      if (meta.internal) continue;
+      if (isInternal) continue;
 
       // Extract relevant metadata
-      const fnMeta: FnMeta = { type: meta.type };
+      const fnMeta: FnMeta = { type: procedureType };
 
-      if (meta.auth) {
+      if (meta?.auth) {
         fnMeta.auth = meta.auth;
       }
 
       // Copy any additional meta properties (role, ratelimit, dev, etc.)
-      for (const [key, val] of Object.entries(meta)) {
+      for (const [key, val] of Object.entries(meta ?? {})) {
         if (key !== 'type' && key !== 'internal' && val !== undefined) {
           fnMeta[key] = val;
         }
@@ -2276,7 +2384,10 @@ async function parseModuleRuntime(
     const httpRoute = (value as any)?._crpcHttpRoute as
       | CRPCHttpRoute
       | undefined;
-    if (httpRoute?.path && httpRoute?.method) {
+    if (
+      typeof httpRoute?.path === 'string' &&
+      typeof httpRoute?.method === 'string'
+    ) {
       httpRoutes[name] = {
         path: httpRoute.path,
         method: httpRoute.method,
@@ -2290,7 +2401,10 @@ async function parseModuleRuntime(
         value._def.procedures
       )) {
         const route = procedure._crpcHttpRoute;
-        if (route?.path && route?.method) {
+        if (
+          typeof route?.path === 'string' &&
+          typeof route?.method === 'string'
+        ) {
           httpRoutes[procPath] = {
             path: route.path,
             method: route.method,
@@ -2317,7 +2431,8 @@ export async function generateMeta(
   }
 ): Promise<void> {
   const startTime = Date.now();
-  const { functionsDir, outputFile } = getConvexConfig(sharedDir);
+  const { functionsDir, outputFile, useStaticApi } =
+    resolveConvexConfig(sharedDir);
   const serverOutputFile = getGeneratedServerOutputFile(functionsDir);
   const aggregateOutputFile = getGeneratedAggregateOutputFile(functionsDir);
   const ormOutputFile = getGeneratedOrmOutputFile(functionsDir);
@@ -2854,7 +2969,8 @@ ${optionalTypeExports}
       functionsDir,
       moduleName,
       moduleEntries,
-      runtimeExportNames
+      runtimeExportNames,
+      useStaticApi
     );
     fs.mkdirSync(path.dirname(runtimeOutputFile), { recursive: true });
     fileCache.writeIfChanged(runtimeOutputFile, runtimeOutput);
