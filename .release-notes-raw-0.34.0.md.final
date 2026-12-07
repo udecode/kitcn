@@ -1,0 +1,61 @@
+## `@kitcn/resend`
+
+### Patch Changes
+
+- [#501](https://github.com/udecode/kitcn/pull/501) [`91bd171`](https://github.com/udecode/kitcn/commit/91bd17160b54140b36b3d9f3c8078276f28f395f) Thanks [@MikeyZhang75](https://github.com/MikeyZhang75)! - `@kitcn/resend` now supports Convex 1.50.x and 1.51.x while keeping compatibility with Convex 1.42.
+
+## `kitcn`
+
+### Minor Changes
+
+- [#494](https://github.com/udecode/kitcn/pull/494) [`182403a`](https://github.com/udecode/kitcn/commit/182403a7c4c6976a96b1fdbaf842bfa98904386e) Thanks [@EfficiencyCorp](https://github.com/EfficiencyCorp)! - ## Breaking changes
+
+  - `convexTable(...)` no longer throws definition errors (invalid indexes, constraints, extra config) at declaration time; errors are deferred to schema push, `kitcn codegen`, or `schema.export()`.
+
+  ```ts
+  // Before: throws here
+  const posts = convexTable("posts", { text: text() }, () => [
+    searchIndex("s"),
+  ]);
+
+  // After: throws on push and codegen, or in a test with schema.export()
+  const schema = defineSchema({ posts });
+  schema.export();
+  ```
+
+  - Index and constraint callbacks must reference columns through the table argument rather than a shared column builder variable.
+
+  ```ts
+  // Before
+  const tenantId = text().notNull();
+  const a = convexTable("a", { tenantId }, () => [index("a_t").on(tenantId)]);
+
+  // After
+  const a = convexTable("a", { tenantId }, (t) => [
+    index("a_t").on(t.tenantId),
+  ]);
+  ```
+
+  - `rlsPolicy(...).link(table)` must be called at module scope, in `schema.ts` or in the module that declares the table.
+
+  ```ts
+  // Before: linked inside another table's extra config
+  const posts = convexTable("posts", { body: text() }, () => [
+    rlsPolicy("read_users", { for: "select" }).link(users),
+  ]);
+
+  // After: link at module scope
+  export const readUsers = rlsPolicy("read_users", { for: "select" }).link(
+    users
+  );
+  ```
+
+  - Self-referencing foreign keys whose callbacks read table metadata through `getTableConfig` are now preserved correctly.
+  - Foreign-key targets and required fields are preserved when column builders are reused across tables or in a discriminator.
+  - Cold Convex function start is faster: a query or insert builds only the tables it touches, and query contexts no longer build every table's query builder and foreign-key graph.
+  - Fixed broken `references(() => ...)` callbacks that surfaced on the first ORM call instead of on push.
+  - `kitcn codegen` is faster on large projects: a shared module now evaluates once per run instead of once per importer.
+
+### Patch Changes
+
+- [#495](https://github.com/udecode/kitcn/pull/495) [`a2eb3fe`](https://github.com/udecode/kitcn/commit/a2eb3fee2bfa51191715ae6b99df0980570af47c) Thanks [@EfficiencyCorp](https://github.com/EfficiencyCorp)! - `kitcn` now supports Convex 1.50.x and 1.51.x (new apps install 1.51.0); `kitcn init` and `kitcn codegen` accept `--env-file` to generate bindings against a specific deployment without changing the project default; fixed `kitcn dev --env-file` using a different Convex account during initialization than during the main dev process; fixed Better Auth creates that carry their own id (`forceAllowId`) failing with `` Unexpected field `_id` `` for organization invitations on Better Auth 1.7.16 and `reserveVerificationValue` flows (magic link, email OTP, SIWE, SAML).
