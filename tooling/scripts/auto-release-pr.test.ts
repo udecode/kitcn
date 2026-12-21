@@ -20,6 +20,12 @@ test('uses repo-neutral auto-release markers', () => {
 test('detects real changeset files', () => {
   assert.equal(hasChangesetFile(['.changeset/media-redos.md']), true);
   assert.equal(
+    hasChangesetFile([
+      { filename: '.changeset/media-redos.md', status: 'removed' },
+    ]),
+    false
+  );
+  assert.equal(
     hasChangesetFile(['.changeset/README.md', 'packages/media/src/index.ts']),
     false
   );
