@@ -26,6 +26,15 @@ import {
   resolveConfiguredBackend,
 } from './config.js';
 import {
+  type EmitContractsResult,
+  emitApiContracts,
+} from './contracts/emit.js';
+import {
+  emitTableIds,
+  isStaticDataModelFile,
+  type TableIdsEmitResult,
+} from './contracts/table-ids.js';
+import {
   isConvexVersionAtLeast,
   LOCAL_CONVEX_VERSION,
   normalizeConvexCommandResult,
@@ -349,9 +358,11 @@ type PluginInstallPlanOperation = {
   message?: string;
 };
 type CodegenRunResult = {
+  contracts?: EmitContractsResult;
   exitCode: number;
-  stdout: string;
   stderr: string;
+  stdout: string;
+  tableIds?: TableIdsEmitResult;
 };
 type InitBootstrapResult = CodegenRunResult & {
   stop: () => Promise<void>;
@@ -482,6 +493,13 @@ Options:
   --api <dir>       Output directory (default from config)
   --scope <mode>    Generation scope: all | auth | orm
   --config <path>   Config path override
+  --env-file <path> Select an existing Convex deployment
+  --contracts       Emit or verify domain-sharded .d.ts API contracts
+  --table-ids       Emit or verify lightweight tableIds.d.ts
+  --offline         Run locally without invoking the Convex/Concave backend
+  --check           Verify generated outputs without mutating files
+  --json            Machine-readable JSON output
+  --silent          Suppress non-error output
   --debug           Show detailed output`;
 
 export const DEV_HELP_TEXT = `Usage: kitcn dev [options]
@@ -4712,6 +4730,9 @@ export async function runConfiguredCodegen(params: {
   config: ReturnType<typeof loadCliConfig>;
   sharedDir: string;
   debug: boolean;
+  silent?: boolean;
+  contracts?: boolean;
+  tableIds?: boolean;
   generateMetaFn: typeof generateMeta;
   execaFn: typeof execa;
   syncEnvFn?: typeof syncEnv;
@@ -4725,7 +4746,7 @@ export async function runConfiguredCodegen(params: {
     ...params,
     stdio: 'pipe',
   });
-  if (result.stdout) {
+  if (!params.silent && result.stdout) {
     process.stdout.write(
       result.stdout.endsWith('\n') ? result.stdout : `${result.stdout}\n`
     );
@@ -4742,6 +4763,9 @@ export async function runConfiguredCodegenDetailed(params: {
   config: ReturnType<typeof loadCliConfig>;
   sharedDir: string;
   debug: boolean;
+  silent?: boolean;
+  contracts?: boolean;
+  tableIds?: boolean;
   generateMetaFn: typeof generateMeta;
   execaFn: typeof execa;
   syncEnvFn?: typeof syncEnv;
@@ -4760,6 +4784,7 @@ export async function runConfiguredCodegenDetailed(params: {
     config,
     sharedDir,
     debug,
+    silent = false,
     generateMetaFn,
     execaFn,
     syncEnvFn = syncEnv,
@@ -4773,6 +4798,13 @@ export async function runConfiguredCodegenDetailed(params: {
     stdio = 'pipe',
   } = params;
   const scope = config.codegen.scope;
+  const effectiveScope = scope ?? 'all';
+  const emitContractsEnabled =
+    effectiveScope === 'all' &&
+    (params.contracts ?? config.codegen.contracts === true);
+  const emitTableIdsEnabled =
+    effectiveScope === 'all' &&
+    (params.tableIds ?? config.codegen.tableIds === true);
   const trimSegments = resolveCodegenTrimSegments(config);
   const convexCodegenArgs = [
     ...config.codegen.args,
@@ -4835,7 +4867,8 @@ export async function runConfiguredCodegenDetailed(params: {
     async () => {
       await generateMetaFn(sharedDir, {
         debug,
-        scope: scope ?? 'all',
+        ...(silent ? { silent: true } : {}),
+        scope: effectiveScope,
         trimSegments,
       });
     }
@@ -4926,10 +4959,63 @@ export async function runConfiguredCodegenDetailed(params: {
       }
     }
   }
+  const exitCode = result.exitCode ?? 0;
+  const stdout = result.stdout ?? '';
+  let stderr = result.stderr ?? '';
+  let tableIdsResult: TableIdsEmitResult | undefined;
+  let contractsResult: EmitContractsResult | undefined;
+
+  if (exitCode === 0 && (emitTableIdsEnabled || emitContractsEnabled)) {
+    const { functionsDir } = getConvexConfig(sharedDir);
+    const dataModelPath = join(functionsDir, '_generated', 'dataModel.d.ts');
+    const hasStaticDataModel = isStaticDataModelFile(dataModelPath);
+
+    if (emitTableIdsEnabled || (emitContractsEnabled && hasStaticDataModel)) {
+      tableIdsResult = emitTableIds({
+        root: process.cwd(),
+        functionsDir,
+        sharedDir,
+      });
+      if (!tableIdsResult.ok) {
+        const detail = tableIdsResult.error ?? 'Failed to emit tableIds.d.ts';
+        stderr = stderr ? `${stderr}\n${detail}` : detail;
+        return {
+          exitCode: tableIdsResult.exitCode,
+          stdout,
+          stderr,
+          tableIds: tableIdsResult,
+        };
+      }
+    }
+
+    if (emitContractsEnabled) {
+      contractsResult = emitApiContracts({
+        root: process.cwd(),
+        functionsDir,
+        sharedDir,
+        libDir: config.paths.lib,
+        rewriteTableIds: emitTableIdsEnabled || hasStaticDataModel,
+      });
+      if (!contractsResult.ok) {
+        const detail = contractsResult.error ?? 'Failed to emit API contracts';
+        stderr = stderr ? `${stderr}\n${detail}` : detail;
+        return {
+          exitCode: contractsResult.exitCode,
+          stdout,
+          stderr,
+          ...(tableIdsResult ? { tableIds: tableIdsResult } : {}),
+          contracts: contractsResult,
+        };
+      }
+    }
+  }
+
   return {
-    exitCode: result.exitCode ?? 0,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
+    exitCode,
+    stdout,
+    stderr,
+    ...(tableIdsResult ? { tableIds: tableIdsResult } : {}),
+    ...(contractsResult ? { contracts: contractsResult } : {}),
   };
 }
 

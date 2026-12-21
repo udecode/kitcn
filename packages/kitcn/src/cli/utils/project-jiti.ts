@@ -321,8 +321,13 @@ const buildLocalPackageExportAliases = (
   return aliases;
 };
 
-const ensureServerParserShim = (cwd: string): string => {
-  const shimDir = path.join(cwd, 'node_modules', '.kitcn');
+const ensureServerParserShim = (
+  cwd: string,
+  customShimDir?: string
+): string => {
+  const shimDir = customShimDir
+    ? path.resolve(customShimDir)
+    : path.join(cwd, 'node_modules', '.kitcn');
   const shimPath = path.join(shimDir, 'project-jiti-server-shim.mjs');
   fs.mkdirSync(shimDir, { recursive: true });
   if (
@@ -669,8 +674,14 @@ export const registerMissingModuleFallback = (
   };
 };
 
-export const getProjectServerParserShimPath = (cwd = process.cwd()) =>
-  ensureServerParserShim(cwd);
+export type ProjectJitiOptions = {
+  readonly shimDir?: string;
+};
+
+export const getProjectServerParserShimPath = (
+  cwd = process.cwd(),
+  options?: ProjectJitiOptions
+) => ensureServerParserShim(cwd, options?.shimDir);
 
 type BabelExpression = ReturnType<
   ReturnType<typeof loadBabelParser>['parseExpression']
@@ -783,7 +794,10 @@ const missingModuleTransform =
     }),
   });
 
-export const createProjectJiti = (cwd = process.cwd()) => {
+export const createProjectJiti = (
+  cwd = process.cwd(),
+  jitiOptions?: ProjectJitiOptions
+) => {
   const options: JitiOptions = {
     interopDefault: true,
     jsx: {
@@ -805,7 +819,7 @@ export const createProjectJiti = (cwd = process.cwd()) => {
       ...buildTsconfigPathAliases(cwd),
       ...buildLocalPackageExportAliases(cwd, 'kitcn'),
       ...buildLocalPackageExportAliases(cwd, 'convex'),
-      'kitcn/server': getProjectServerParserShimPath(cwd),
+      'kitcn/server': getProjectServerParserShimPath(cwd, jitiOptions),
     },
   };
   const transformer = loadJiti().createJiti(cwd, options);

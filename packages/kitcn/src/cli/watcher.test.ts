@@ -101,6 +101,73 @@ describe('cli/watcher', () => {
     expect(shouldIgnoreWatchPath(outputFile, functionsDir, outputFile)).toBe(
       true
     );
+    // By default (no contracts/tableIds enabled), neither contracts/*.d.ts nor
+    // hand-written contracts/*.ts are ignored.
+    expect(
+      shouldIgnoreWatchPath('/repo/out/tableIds.d.ts', functionsDir, outputFile)
+    ).toBe(false);
+    expect(
+      shouldIgnoreWatchPath(
+        '/repo/out/contracts/api.d.ts',
+        functionsDir,
+        outputFile
+      )
+    ).toBe(false);
+    expect(
+      shouldIgnoreWatchPath(
+        '/repo/out/contracts/foo.ts',
+        functionsDir,
+        outputFile
+      )
+    ).toBe(false);
+
+    // When contracts / tableIds are enabled, ignore ONLY generated .d.ts files
+    // and NEVER ignore the contracts directory or hand-written .ts/.tsx files.
+    expect(
+      shouldIgnoreWatchPath(
+        '/repo/out/tableIds.d.ts',
+        functionsDir,
+        outputFile,
+        { tableIds: true }
+      )
+    ).toBe(true);
+    expect(
+      shouldIgnoreWatchPath(
+        '/repo/out/tableIds.d.ts',
+        functionsDir,
+        outputFile,
+        { contracts: true }
+      )
+    ).toBe(true);
+    expect(
+      shouldIgnoreWatchPath(
+        '/repo/out/contracts/api.d.ts',
+        functionsDir,
+        outputFile,
+        { contracts: true }
+      )
+    ).toBe(true);
+    expect(
+      shouldIgnoreWatchPath('/repo/out/contracts', functionsDir, outputFile, {
+        contracts: true,
+      })
+    ).toBe(false);
+    expect(
+      shouldIgnoreWatchPath(
+        '/repo/out/contracts/foo.ts',
+        functionsDir,
+        outputFile,
+        { contracts: true }
+      )
+    ).toBe(false);
+    expect(
+      shouldIgnoreWatchPath(
+        '/repo/out/contracts/nested/bar.tsx',
+        functionsDir,
+        outputFile,
+        { contracts: true }
+      )
+    ).toBe(false);
     expect(
       shouldIgnoreWatchPath(
         '/repo/convex/myFunctions.ts',

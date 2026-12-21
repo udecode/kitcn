@@ -141,19 +141,46 @@ function parseTrimSegmentsEnv(value: string | undefined): string[] | undefined {
   return parseFromArray(trimmed.split(','));
 }
 
+export type WatchIgnoreOptions = {
+  contracts?: boolean;
+  tableIds?: boolean;
+};
+
 export function shouldIgnoreWatchPath(
   watchedPath: string,
   functionsDir: string,
-  outputFile: string
+  outputFile: string,
+  options?: WatchIgnoreOptions
 ): boolean {
   const normalizedPath = path.resolve(watchedPath);
   const normalizedFunctionsDir = path.resolve(functionsDir);
   const normalizedOutputFile = path.resolve(outputFile);
+  const sharedDir = path.dirname(normalizedOutputFile);
+  const tableIdsFile = path.join(sharedDir, 'tableIds.d.ts');
+  const contractsDir = path.join(sharedDir, 'contracts');
   const convexGeneratedDir = path.join(normalizedFunctionsDir, '_generated');
   const generatedDir = path.join(normalizedFunctionsDir, 'generated');
   const generatedFile = path.join(normalizedFunctionsDir, 'generated.ts');
 
   if (normalizedPath === normalizedOutputFile) {
+    return true;
+  }
+
+  const ignoreContracts = options?.contracts === true;
+  const ignoreTableIds = options?.tableIds === true || ignoreContracts;
+
+  if (ignoreTableIds && normalizedPath === tableIdsFile) {
+    return true;
+  }
+
+  // Never ignore `contractsDir` itself or hand-written `.ts`/`.tsx` modules
+  // stored under `<shared>/contracts/`; only ignore generated `.d.ts` contract
+  // outputs when contracts generation is enabled.
+  if (
+    ignoreContracts &&
+    normalizedPath.startsWith(`${contractsDir}${path.sep}`) &&
+    normalizedPath.endsWith('.d.ts')
+  ) {
     return true;
   }
 
@@ -244,7 +271,9 @@ export async function runWatcherCodegen(
 export async function startWatcher(opts?: {
   backend?: CliBackend;
   configPath?: string;
+  contracts?: boolean;
   sharedDir?: string;
+  tableIds?: boolean;
   debug?: boolean;
   scope?: 'all' | 'auth' | 'orm';
   trimSegments?: string[];
@@ -271,6 +300,23 @@ export async function startWatcher(opts?: {
   const resolveConfig = opts?.getConvexConfig ?? getConvexConfig;
   const runGenerateMeta = opts?.generateMeta ?? generateMeta;
   const runWatchCodegen = opts?.runWatcherCodegen ?? runWatcherCodegen;
+
+  let ignoreContracts = opts?.contracts;
+  let ignoreTableIds = opts?.tableIds;
+  if (ignoreContracts === undefined || ignoreTableIds === undefined) {
+    try {
+      const cliConfig = loadCliConfig(configPath);
+      ignoreContracts ??= cliConfig.codegen.contracts === true;
+      ignoreTableIds ??= cliConfig.codegen.tableIds === true;
+    } catch {
+      ignoreContracts ??= false;
+      ignoreTableIds ??= false;
+    }
+  }
+  const ignoreOptions: WatchIgnoreOptions = {
+    contracts: ignoreContracts,
+    tableIds: ignoreTableIds,
+  };
 
   const { functionsDir, outputFile } = resolveConfig(sharedDir);
   const watchRoots = getWatchRoots(functionsDir);
@@ -348,7 +394,12 @@ export async function startWatcher(opts?: {
   const watcher = watch(watchRoots, {
     ignoreInitial: true,
     ignored: (watchedPath: string) =>
-      shouldIgnoreWatchPath(watchedPath, functionsDir, outputFile),
+      shouldIgnoreWatchPath(
+        watchedPath,
+        functionsDir,
+        outputFile,
+        ignoreOptions
+      ),
   })
     .on('add', scheduleGenerateMeta)
     .on('change', scheduleGenerateMeta)

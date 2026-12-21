@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createCodegenFileCache } from './codegen-file-cache';
+import {
+  createCheckCodegenFileCache,
+  createCodegenFileCache,
+} from './codegen-file-cache';
 
 function mkTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-file-cache-'));
@@ -98,5 +101,37 @@ describe('cli/utils/codegen-file-cache', () => {
 
     expect(fileCache.writeIfChanged(nestedFile, 'runtime')).toBe(true);
     expect(fs.readFileSync(nestedFile, 'utf8')).toBe('runtime');
+  });
+
+  test('createCheckCodegenFileCache computes missing/modified/stale drift without mutating disk', () => {
+    const dir = mkTempDir();
+    const keepFile = path.join(dir, 'generated', 'plugins', 'keep.runtime.ts');
+    const staleFile = path.join(dir, 'generated', 'plugins', 'old.runtime.ts');
+    const modFile = path.join(dir, 'shared', 'api.ts');
+    const missingFile = path.join(dir, 'generated', 'server.ts');
+
+    fs.mkdirSync(path.dirname(keepFile), { recursive: true });
+    fs.mkdirSync(path.dirname(modFile), { recursive: true });
+    fs.writeFileSync(keepFile, 'same-runtime');
+    fs.writeFileSync(staleFile, 'old-runtime');
+    fs.writeFileSync(modFile, 'old-api');
+
+    const checkCache = createCheckCodegenFileCache();
+    checkCache.removeDirectory(path.join(dir, 'generated', 'plugins'));
+    checkCache.writeIfChanged(keepFile, 'same-runtime');
+    checkCache.writeIfChanged(modFile, 'new-api');
+    checkCache.ensureDir(path.dirname(missingFile));
+    checkCache.writeIfChanged(missingFile, 'server-body');
+
+    expect(checkCache.getDrift(dir)).toEqual({
+      missing: ['generated/server.ts'],
+      modified: ['shared/api.ts'],
+      stale: ['generated/plugins/old.runtime.ts'],
+    });
+
+    // Disk must remain completely untouched.
+    expect(fs.existsSync(staleFile)).toBe(true);
+    expect(fs.readFileSync(modFile, 'utf8')).toBe('old-api');
+    expect(fs.existsSync(missingFile)).toBe(false);
   });
 });

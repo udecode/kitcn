@@ -47,7 +47,7 @@ Local backend state depends on the selected backend:
 - Convex: `.convex/` at project root
 - Concave Bun/Node: `.concave/local/`
 
-`kitcn dev` always runs full cRPC generation by default. Use `kitcn codegen --scope ...` for one-off scoped generation.
+`kitcn dev` always runs full cRPC metadata and runtime generation (`generated/*` and `<shared>/api.ts`) by default. Use `kitcn codegen --scope ...` for one-off scoped generation, and run `kitcn codegen --contracts` or `kitcn codegen --table-ids` (or `--offline --contracts`) to refresh `.d.ts` contract artifacts (`<shared>/contracts/*.d.ts` and `<shared>/tableIds.d.ts`).
 
 When aggregate backfill is enabled, `kitcn dev` kicks off `aggregateBackfill` and waits for `READY` by default (in background).
 When `convex/functions/schema.ts` changes, `kitcn dev` re-runs resume backfill automatically only if aggregate index signatures changed.
@@ -97,8 +97,36 @@ Options:
 | `--scope <all\|auth\|orm>` | Generation scope (default: `all`) |
 | `--env-file <path>` | Select an existing Convex deployment |
 | `--config <path>` | Path to kitcn config file (default: `./kitcn.json`) |
+| `--contracts` | Emit or verify domain-sharded `.d.ts` API contracts in `<shared>/contracts/` (and `tableIds.d.ts` when static `dataModel.d.ts` exists) |
+| `--table-ids` | Emit or verify lightweight `<shared>/tableIds.d.ts` (`TableNames` and `Id<T>`) without full `DataModel` |
+| `--offline` | Run locally without invoking the Convex/Concave CLI or requiring a running backend |
+| `--check` | Verify generated files, offline V8 isolate/Node bundling, `_generated/api.d.ts` module parity, `tableIds.d.ts`, and contracts without mutating files |
+| `--json` | Emit machine-readable JSON output |
 | `--debug` | Show detailed output |
-| `--silent` | Suppress all output |
+| `--silent` | Suppress non-error output |
+
+### Sharded `.d.ts` API contracts and `tableIds.d.ts`
+
+```bash showLineNumbers
+# Emit lightweight tableIds.d.ts + domain-sharded .d.ts contracts
+npx kitcn codegen --contracts
+
+# Emit only lightweight tableIds.d.ts
+npx kitcn codegen --table-ids
+
+# Regenerate kitcn outputs locally without a running backend
+npx kitcn codegen --offline --contracts
+
+# Verify zero drift and offline Convex bundleability in CI (zero mutations)
+npx kitcn codegen --check --contracts --json
+```
+
+When `--contracts` (or `codegen.contracts: true` in `kitcn.json`) is enabled:
+
+- `kitcn dev` continues to refresh runtime and metadata outputs (`generated/*` and `<shared>/api.ts`), while `kitcn codegen --contracts` / `--table-ids` (or `kitcn codegen --offline --contracts`) emits or updates `.d.ts` contract artifacts.
+- `<shared>/tableIds.d.ts` exposes pure `TableNames` and `Id<TableName>` leaf types from static `_generated/dataModel.d.ts` with zero backend schema imports. If `_generated/dataModel.d.ts` is dynamic (`staticDataModel` is not enabled), `--contracts` skips `tableIds.d.ts` cleanly.
+- `<shared>/contracts/_leaf.d.ts`, `<shared>/contracts/<domain>.d.ts`, and `<shared>/contracts/api.d.ts` materialize flattened, per-domain `.d.ts` contracts with zero backend module leaks (including across custom `tsconfig.json` `paths` aliases), fail-closed `/*elided*/` truncation checks, unchanged-file skips, and banner-guarded write/prune protection (hand-written `.d.ts` files without the generated banner are never overwritten or deleted).
+- `--check` never writes, creates, or deletes files inside your repository (including `node_modules/.kitcn` and `.tmp`). It supports both dynamic and `staticApi: true` `_generated/api.d.ts`, reports unguarded Node globals inside non-`"use node"` function bodies as non-blocking warnings, and exits `0` when clean, `1` on drift, bundle/runtime boundary error, or contract leak, and `2` on fail-closed parse or missing-input errors.
 
 See [Scope Modes](#scope-modes) for the full output manifest per scope.
 
@@ -521,6 +549,21 @@ Then import:
 import { api } from '@convex/api';
 ```
 
+To decouple frontend typechecking from backend ORM, schema, and function modules, enable `codegen.contracts: true` (or run `kitcn codegen --contracts`) and point `@convex/api` at the emitted contract barrel in your frontend typecheck config:
+
+```json title="tsconfig.src.json" showLineNumbers {4-5}
+{
+  "compilerOptions": {
+    "paths": {
+      "@convex/api": ["./convex/shared/contracts/api.d.ts"],
+      "@convex/*": ["./convex/shared/*"]
+    }
+  }
+}
+```
+
+Frontend modules that only need document IDs can import `Id` and `TableNames` from `@convex/tableIds` without pulling `_generated/dataModel.d.ts`.
+
 ## Next Steps
 
 <Cards>
@@ -636,6 +679,8 @@ export const admin = authQuery
   "codegen": {
     "debug": false,
     "scope": "all",
+    "contracts": false,
+    "tableIds": false,
     "args": []
   },
   "deploy": {

@@ -188,8 +188,10 @@ Generated exports include:
 1. `api` (typed procedure leaves + metadata)
 2. `Api`, `ApiInputs`, `ApiOutputs`
 3. `TableName`, `Select`, `Insert` (when `schema.ts` exports `tables`)
+4. Optional `<shared>/tableIds.d.ts` (`TableNames`, `Id<T>`) via `--table-ids` or `codegen.tableIds: true`
+5. Optional domain-sharded `<shared>/contracts/*.d.ts` (`api.d.ts`, `_leaf.d.ts`, `<domain>.d.ts`, plus `http.d.ts` / `_models.d.ts` when present) via `--contracts` or `codegen.contracts: true`
 
-Consume these from `@convex/api` on app/client side.
+Consume these from `@convex/api` on app/client side. Map `"@convex/api": ["./convex/shared/contracts/api.d.ts"]` in frontend typecheck configs when decoupling frontend typechecking from backend schema/ORM/functions, and import lightweight `Id` / `TableNames` from `@convex/tableIds`.
 Within Convex backend files, import server context/ORM helpers from `../functions/generated/server`.
 
 ### 5.5 Start dev/codegen
@@ -230,27 +232,32 @@ the recorded lookup.
 Agent command policy:
 
 1. Default to `bunx kitcn dev`.
-2. `kitcn dev` already runs codegen/API generation.
-3. Do not run `bunx kitcn codegen` as a separate default step.
+2. `kitcn dev` runs metadata and runtime codegen (`generated/*` and `convex/shared/api.ts`), while `bunx kitcn codegen --contracts` / `--table-ids` (or `--offline --contracts`) refreshes `.d.ts` contract artifacts (`<shared>/contracts/*.d.ts` and `<shared>/tableIds.d.ts`).
+3. Do not run plain `bunx kitcn codegen` as a separate default step when `kitcn dev` is running unless refreshing `.d.ts` contracts or running `--check`.
 4. Use `bunx kitcn verify` for one-shot local runtime proof in CI or agent runs, with any long-running local backend stopped first.
-5. Use manual `bunx kitcn codegen` only as fallback when `kitcn dev` cannot be run and backend is already active.
+5. Use manual `bunx kitcn codegen` as fallback when `kitcn dev` cannot be run and backend is already active.
 6. Use `bunx kitcn insights` for cloud-deployment debugging; it forwards to the upstream Convex insights CLI.
 7. Use `bunx kitcn run --inline-query 'await ctx.db.query("messages").take(5)'` for quick readonly database inspection.
 8. Use `bunx kitcn deployment create "$(git branch --show-current)" --type dev --select` when a branch needs its own shared cloud dev deployment.
 9. Use `bunx kitcn env default set ... --type <dev|preview|prod>` before creating deployments that should start with shared env defaults.
 10. Use Convex `ctx.meta` APIs directly inside functions. Do not add kitcn wrappers for function metadata or transaction metrics.
 
-One-time codegen (optional; use only when `kitcn dev` is not running):
+One-time codegen and offline verification:
 
 ```bash
 bunx kitcn codegen
+bunx kitcn codegen --contracts
+bunx kitcn codegen --offline --contracts
+bunx kitcn codegen --check --contracts --json
 ```
 
 Codegen runtime rule:
 
-1. `kitcn codegen` still requires a configured Convex deployment.
-2. If you need a runtime proof without a long-running dev session, use `bunx kitcn verify`.
-3. If you see `Local backend isn't running`, use `bunx kitcn verify` instead of hand-holding a second terminal.
+1. `kitcn dev` refreshes metadata/runtime codegen (`generated/*` and `convex/shared/api.ts`); run `bunx kitcn codegen --contracts` or `--table-ids` (or `--offline --contracts`) to emit or refresh `.d.ts` contract artifacts.
+2. Default `kitcn codegen` invokes the Convex/Concave CLI against the selected deployment; pass `--offline` to regenerate kitcn outputs, `tableIds.d.ts`, and sharded `.d.ts` contracts locally without a running backend or deploy key.
+3. `kitcn codegen --check` runs zero-mutation offline verification (creating zero files inside the repository, including `node_modules/.kitcn` and `.tmp`) covering kitcn generated drift, Convex V8 isolate/Node bundleability, dynamic and `staticApi: true` `_generated/api.d.ts` module parity, `tableIds.d.ts`, and sharded `.d.ts` contracts (exiting `0` clean, `1` drift/error/leak, `2` cannot-check).
+4. If you need a live runtime proof without a long-running dev session, use `bunx kitcn verify`.
+5. If you see `Local backend isn't running` during non-offline `kitcn codegen`, use `bunx kitcn verify` or `bunx kitcn codegen --offline`.
 
 ### 5.6 Import rules (hard requirement)
 

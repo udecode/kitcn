@@ -15,7 +15,11 @@ import { ADD_HELP_TEXT, handleAddCommand } from './commands/add.js';
 import { handleAggregateCommand } from './commands/aggregate.js';
 import { handleAnalyzeCommand } from './commands/analyze.js';
 import { AUTH_HELP_TEXT, handleAuthCommand } from './commands/auth.js';
-import { CODEGEN_HELP_TEXT, handleCodegenCommand } from './commands/codegen.js';
+import {
+  CODEGEN_HELP_TEXT,
+  emitCodegenJsonError,
+  handleCodegenCommand,
+} from './commands/codegen.js';
 import { handleDeployCommand } from './commands/deploy.js';
 import {
   DEV_HELP_TEXT,
@@ -314,7 +318,19 @@ export async function run(argv: string[], deps?: Partial<RunDeps>) {
     return 0;
   }
 
-  const parsed = parseArgs(argv);
+  let parsed: ReturnType<typeof parseArgs>;
+  try {
+    parsed = parseArgs(argv);
+  } catch (error) {
+    if (
+      argv.includes('codegen') &&
+      argv.includes('--json') &&
+      !argv.some((arg) => HELP_FLAGS.has(arg))
+    ) {
+      return emitCodegenJsonError(argv, error);
+    }
+    throw error;
+  }
   const reexecExitCode = await maybeReexecUnderSupportedNode({
     argv,
     command: parsed.command,

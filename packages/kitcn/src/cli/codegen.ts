@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { getSchemaRelations, getSchemaTriggers } from '../orm/schema';
 import { OrmSchemaOptions } from '../orm/symbols';
@@ -8,7 +9,10 @@ import {
   isValidConvexFile,
 } from '../shared/meta-utils';
 import {
+  type CheckCodegenFileCache,
+  type CodegenDrift,
   type CodegenFileCache,
+  createCheckCodegenFileCache,
   createCodegenFileCache,
 } from './utils/codegen-file-cache.js';
 import { CRPC_BUILDER_STUB_SOURCE } from './utils/crpc-builder-stub.js';
@@ -877,7 +881,7 @@ function ensureGeneratedSupportPlaceholders(
   const procedureNamesOutputFile =
     getGeneratedProcedureNamesOutputFile(functionsDir);
   const generatedDir = path.dirname(serverOutputFile);
-  fs.mkdirSync(generatedDir, { recursive: true });
+  fileCache.ensureDir(generatedDir);
   const includeAuth = options?.includeAuth ?? true;
 
   const existingServerContent = fileCache.read(serverOutputFile);
@@ -1103,14 +1107,20 @@ function registerRuntimePlaceholders(
       callerExportName: string;
       handlerExportName: string;
     }
-  >
+  >,
+  options?: {
+    check?: boolean;
+  }
 ): () => void {
-  const placeholdersDir = path.join(
-    process.cwd(),
-    'node_modules',
-    '.kitcn',
-    'runtime-placeholders'
-  );
+  const isCheck = options?.check === true;
+  const placeholdersDir = isCheck
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-check-placeholders-'))
+    : path.join(
+        process.cwd(),
+        'node_modules',
+        '.kitcn',
+        'runtime-placeholders'
+      );
   const canonicalFunctionsDir = fs.realpathSync(functionsDir);
   const foldCase = isCaseInsensitiveDir(canonicalFunctionsDir)
     ? (filePath: string) => filePath.toLowerCase()
@@ -1118,6 +1128,45 @@ function registerRuntimePlaceholders(
   const convexGeneratedApiFile = foldCase(
     path.join(canonicalFunctionsDir, '_generated', 'api')
   );
+  const supportPlaceholderByFile = isCheck
+    ? new Map<string, () => string>([
+        [
+          foldCase(
+            getGeneratedServerOutputFile(canonicalFunctionsDir).replace(
+              TS_EXTENSION_RE,
+              ''
+            )
+          ),
+          () => emitGeneratedServerPlaceholderFile(functionsDir),
+        ],
+        [
+          foldCase(
+            getGeneratedAuthOutputFile(canonicalFunctionsDir).replace(
+              TS_EXTENSION_RE,
+              ''
+            )
+          ),
+          () => emitGeneratedAuthPlaceholderFile(),
+        ],
+        [
+          foldCase(
+            getGeneratedMigrationsHelperOutputFile(
+              canonicalFunctionsDir
+            ).replace(TS_EXTENSION_RE, '')
+          ),
+          () => emitGeneratedMigrationsPlaceholderFile(),
+        ],
+        [
+          foldCase(
+            getGeneratedProcedureNamesOutputFile(canonicalFunctionsDir).replace(
+              TS_EXTENSION_RE,
+              ''
+            )
+          ),
+          () => emitGeneratedProcedureNamesFile({}),
+        ],
+      ])
+    : null;
   const moduleNameByRuntimeFile = new Map(
     moduleNames.map((moduleName) => [
       foldCase(
@@ -1131,7 +1180,7 @@ function registerRuntimePlaceholders(
   );
   const resolveBareRequest = createMissingModuleResolver();
 
-  return registerMissingModuleFallback((request, parentFile) => {
+  const unregister = registerMissingModuleFallback((request, parentFile) => {
     const parent = parentFile ?? path.join(process.cwd(), 'index.ts');
     const target =
       request.startsWith('.') || path.isAbsolute(request)
@@ -1158,6 +1207,10 @@ function registerRuntimePlaceholders(
         CONVEX_GENERATED_API_PLACEHOLDER_SOURCE
       );
     }
+    const supportPlaceholder = supportPlaceholderByFile?.get(foldedRuntimeFile);
+    if (supportPlaceholder) {
+      return writeRuntimePlaceholder(placeholdersDir, supportPlaceholder());
+    }
     const moduleName = moduleNameByRuntimeFile.get(foldedRuntimeFile);
     if (moduleName === undefined) {
       return;
@@ -1170,6 +1223,13 @@ function registerRuntimePlaceholders(
       )
     );
   });
+
+  return () => {
+    unregister();
+    if (isCheck) {
+      fs.rmSync(placeholdersDir, { force: true, recursive: true });
+    }
+  };
 }
 
 function listGeneratedRuntimeFiles(functionsDir: string): string[] {
@@ -2421,16 +2481,57 @@ async function parseModuleRuntime(
   };
 }
 
+export type GenerateMetaOptions = {
+  check?: boolean;
+  debug?: boolean;
+  silent?: boolean;
+  scope?: CodegenScope | string;
+  trimSegments?: string[];
+};
+
+export type GenerateMetaResult = {
+  check: boolean;
+  drift: CodegenDrift;
+  functionsDir: string;
+  functionCount: number;
+  moduleCount: number;
+  modules: string[];
+  outputFile: string;
+  procedureModules: string[];
+  scope: CodegenScope;
+};
+
 export async function generateMeta(
   sharedDir?: string,
-  options?: {
-    debug?: boolean;
-    silent?: boolean;
-    scope?: CodegenScope | string;
-    trimSegments?: string[];
-  }
+  options?: GenerateMetaOptions
 ): Promise<void> {
+  await generateMetaDetailed(sharedDir, options);
+}
+
+export async function generateMetaDetailed(
+  sharedDir?: string,
+  options?: GenerateMetaOptions
+): Promise<GenerateMetaResult> {
+  const checkShimDir =
+    options?.check === true
+      ? fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-check-shim-'))
+      : undefined;
+  try {
+    return await generateMetaDetailedImpl(sharedDir, options, checkShimDir);
+  } finally {
+    if (checkShimDir) {
+      fs.rmSync(checkShimDir, { recursive: true, force: true });
+    }
+  }
+}
+
+async function generateMetaDetailedImpl(
+  sharedDir?: string,
+  options?: GenerateMetaOptions,
+  checkShimDir?: string
+): Promise<GenerateMetaResult> {
   const startTime = Date.now();
+  const check = options?.check === true;
   const { functionsDir, outputFile, useStaticApi } =
     resolveConvexConfig(sharedDir);
   const serverOutputFile = getGeneratedServerOutputFile(functionsDir);
@@ -2463,11 +2564,12 @@ export async function generateMeta(
   );
   const debug = options?.debug ?? false;
   const silent = options?.silent ?? false;
+  const scope = normalizeCodegenScope(options?.scope);
   const { generateApi, generateAuth, modeLabel } =
     resolveGenerationMode(options);
   const normalizedTrimSegments = normalizeTrimSegments(options?.trimSegments);
 
-  if (debug) {
+  if (debug && !silent) {
     if (generateApi) {
       logger.info('Scanning Convex functions for cRPC metadata...\n');
     } else {
@@ -2488,16 +2590,28 @@ export async function generateMeta(
   let totalFunctions = 0;
   // One cache per run, never per process: a watch cycle re-runs codegen exactly
   // because the filesystem changed, so each run must start from disk.
-  const fileCache = createCodegenFileCache();
+  const checkCache: CheckCodegenFileCache | null = check
+    ? createCheckCodegenFileCache()
+    : null;
+  const fileCache: CodegenFileCache = checkCache ?? createCodegenFileCache();
   const authFilePath = path.join(functionsDir, 'auth.ts');
   const hasAuthFile = fileCache.read(authFilePath) !== null;
   const hasAuthDefaultExport = hasDefaultExport(fileCache, authFilePath);
   const authContract = { hasAuthFile, hasAuthDefaultExport };
   // One jiti instance per run: the alias map, the tsconfig parse and the parse
-  // shim I/O are rebuilt on every construction.
+  // shim I/O are rebuilt on every construction. In `--check` mode, place the
+  // server parser shim inside a disposable os.tmpdir() directory so the user's
+  // repository (including `node_modules/.kitcn`) is never mutated.
+  const projectJitiOptions = checkShimDir
+    ? { shimDir: checkShimDir }
+    : undefined;
   let sharedJitiInstance: ProjectJiti | undefined;
   const getSharedJitiInstance = () =>
-    (sharedJitiInstance ??= createProjectJiti());
+    (sharedJitiInstance ??= createProjectJiti(
+      process.cwd(),
+      projectJitiOptions
+    ));
+
   // One walk per run. Everything codegen writes between here and the parse loop
   // lands in `generated/`, which `isValidConvexFile` rejects, so re-walking
   // could only ever return the same modules — and taking one snapshot is what
@@ -2514,7 +2628,8 @@ export async function generateMeta(
     resolveModuleRuntimeExportNames(
       schemaRuntimeModules,
       normalizedTrimSegments
-    )
+    ),
+    { check }
   );
   const schemaMetadata = await (async () => {
     try {
@@ -2612,7 +2727,7 @@ export async function generateMeta(
       const jitiInstance = getSharedJitiInstance();
       // Resolved once instead of once per parsed module.
       const serverShimSpecifier = normalizeImportPath(
-        getProjectServerParserShimPath()
+        getProjectServerParserShimPath(process.cwd(), projectJitiOptions)
       );
 
       // A module deleted between the walk and here reads as empty rather than
@@ -2641,7 +2756,8 @@ export async function generateMeta(
       releaseRuntimePlaceholders = registerRuntimePlaceholders(
         functionsDir,
         runtimePlaceholderModules,
-        placeholderRuntimeExportNames
+        placeholderRuntimeExportNames,
+        { check }
       );
 
       await withSharedProjectGraph(async () => {
@@ -2666,13 +2782,13 @@ export async function generateMeta(
               meta[moduleName] = moduleMeta;
               const fnCount = Object.keys(moduleMeta).length;
               totalFunctions += fnCount;
-              if (debug) {
+              if (debug && !silent) {
                 logger.info(`  ✓ ${moduleName}: ${fnCount} functions`);
               }
             }
 
             // Merge HTTP routes
-            if (Object.keys(httpRoutes).length > 0 && debug) {
+            if (Object.keys(httpRoutes).length > 0 && debug && !silent) {
               logger.info(
                 `  ✓ ${moduleName}: ${Object.keys(httpRoutes).length} HTTP routes`
               );
@@ -2858,18 +2974,14 @@ ${optionalTypeExports}
 `;
 
     const outputDirname = path.dirname(outputFile);
-    if (!fs.existsSync(outputDirname)) {
-      fs.mkdirSync(outputDirname, { recursive: true });
-    }
+    fileCache.ensureDir(outputDirname);
     fileCache.writeIfChanged(outputFile, output);
   } else {
     fileCache.remove(outputFile);
   }
 
   const generatedOutputDirname = path.dirname(serverOutputFile);
-  if (!fs.existsSync(generatedOutputDirname)) {
-    fs.mkdirSync(generatedOutputDirname, { recursive: true });
-  }
+  fileCache.ensureDir(generatedOutputDirname);
 
   // A no-op when the pre-parse emit above already ran; this is what replaces
   // the bootstrap placeholder once Convex's `_generated` module exists.
@@ -2972,7 +3084,7 @@ ${optionalTypeExports}
       runtimeExportNames,
       useStaticApi
     );
-    fs.mkdirSync(path.dirname(runtimeOutputFile), { recursive: true });
+    fileCache.ensureDir(path.dirname(runtimeOutputFile));
     fileCache.writeIfChanged(runtimeOutputFile, runtimeOutput);
     runtimeOutputFiles.push(runtimeOutputFile);
   }
@@ -3029,4 +3141,24 @@ ${optionalTypeExports}
       logger.success(`${time} Convex api ready! (${elapsed}s)`);
     }
   }
+
+  const modules = Object.keys(meta).sort((a, b) => a.localeCompare(b));
+  const procedureModules = [...runtimeProcedureEntriesByModule.keys()].sort(
+    (a, b) => a.localeCompare(b)
+  );
+  const drift: CodegenDrift = checkCache
+    ? checkCache.getDrift(process.cwd())
+    : { missing: [], modified: [], stale: [] };
+
+  return {
+    check,
+    drift,
+    functionsDir,
+    functionCount: totalFunctions,
+    moduleCount: modules.length,
+    modules,
+    outputFile,
+    procedureModules,
+    scope,
+  };
 }

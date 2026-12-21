@@ -783,4 +783,40 @@ describe('cli/config', () => {
       process.chdir(oldCwd);
     }
   });
+
+  test('loads codegen.contracts and codegen.tableIds booleans and rejects invalid values', () => {
+    const dir = mkTempDir();
+    const oldCwd = process.cwd();
+
+    writeCliConfig(dir, {
+      codegen: {
+        contracts: true,
+        tableIds: true,
+      },
+    });
+
+    process.chdir(dir);
+    try {
+      const loaded = loadCliConfig();
+      expect(loaded.codegen.contracts).toBe(true);
+      expect(loaded.codegen.tableIds).toBe(true);
+
+      writeCliConfig(dir, {
+        codegen: {
+          contracts: 'yes',
+        },
+      });
+      expect(() => loadCliConfig()).toThrow('Invalid codegen.contracts');
+
+      writeCliConfig(dir, {
+        codegen: {
+          tableIds: 1,
+        },
+      });
+      expect(() => loadCliConfig()).toThrow('Invalid codegen.tableIds');
+    } finally {
+      process.chdir(oldCwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

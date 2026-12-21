@@ -272,6 +272,7 @@ Type-clean baseline notes:
 2. Add test-only globals (for example `vitest/globals`) in a test-specific tsconfig instead of the main app tsconfig.
 3. If third-party declaration noise blocks setup, temporarily set `"skipLibCheck": true` and remove it once dependency versions are stabilized.
 4. In backend Convex files, import `./_generated/*` relatively; `@convex/*` is for shared generated surface (`convex/shared/*`).
+5. For decoupled frontend typechecking, enable `codegen.contracts: true` in `kitcn.json`, run `bunx kitcn codegen --contracts` (or `--offline --contracts`) to refresh `.d.ts` contract artifacts (note that `kitcn dev` refreshes metadata/runtime codegen while `kitcn codegen --contracts` / `--table-ids` refreshes `.d.ts` contracts), map `"@convex/api": ["./convex/shared/contracts/api.d.ts"]` in your frontend tsconfig, and import document IDs from `@convex/tableIds`.
 
 ### 3.6 Enforce import boundaries (recommended)
 
@@ -623,6 +624,12 @@ bunx kitcn dev
 bunx kitcn verify
 # optional fallback only if dev cannot run and backend is already active:
 bunx kitcn codegen
+# emit sharded .d.ts API contracts + lightweight tableIds.d.ts:
+bunx kitcn codegen --contracts
+# regenerate kitcn outputs offline without a running backend:
+bunx kitcn codegen --offline --contracts
+# CI-safe zero-mutation drift + offline V8/Node bundle check:
+bunx kitcn codegen --check --contracts --json
 bunx kitcn env push
 bunx kitcn env push --prod
 bunx kitcn env push --rotate

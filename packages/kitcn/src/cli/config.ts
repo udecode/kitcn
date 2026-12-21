@@ -54,6 +54,8 @@ export type CliConfig = {
     args: string[];
     scope?: CodegenScope;
     trimSegments: string[];
+    contracts?: boolean;
+    tableIds?: boolean;
   };
   deploy: {
     args: string[];
@@ -443,6 +445,8 @@ function parseCommandConfig(
   preRun?: string;
   scope?: CodegenScope;
   trimSegments?: string[];
+  contracts?: boolean;
+  tableIds?: boolean;
   aggregateBackfill?: Partial<AggregateBackfillConfig>;
   migrations?: Partial<MigrationConfig>;
 } {
@@ -453,7 +457,7 @@ function parseCommandConfig(
     value,
     fieldName === 'dev'
       ? ['debug', 'args', 'preRun', 'aggregateBackfill', 'migrations']
-      : ['debug', 'args', 'scope', 'trimSegments'],
+      : ['debug', 'args', 'scope', 'trimSegments', 'contracts', 'tableIds'],
     configPath,
     fieldName
   );
@@ -464,6 +468,8 @@ function parseCommandConfig(
     preRun?: string;
     scope?: CodegenScope;
     trimSegments?: string[];
+    contracts?: boolean;
+    tableIds?: boolean;
     aggregateBackfill?: Partial<AggregateBackfillConfig>;
     migrations?: Partial<MigrationConfig>;
   } = {};
@@ -498,6 +504,28 @@ function parseCommandConfig(
     parsed.trimSegments = parseTrimSegments(
       value.trimSegments,
       `${fieldName}.trimSegments`,
+      configPath
+    );
+  }
+  if (
+    fieldName === 'codegen' &&
+    'contracts' in value &&
+    value.contracts !== undefined
+  ) {
+    parsed.contracts = parseBoolean(
+      value.contracts,
+      `${fieldName}.contracts`,
+      configPath
+    );
+  }
+  if (
+    fieldName === 'codegen' &&
+    'tableIds' in value &&
+    value.tableIds !== undefined
+  ) {
+    parsed.tableIds = parseBoolean(
+      value.tableIds,
+      `${fieldName}.tableIds`,
       configPath
     );
   }
@@ -781,6 +809,12 @@ export function loadCliConfig(configPathArg?: string): CliConfig {
     }
     if (parsed.trimSegments !== undefined) {
       config.codegen.trimSegments = parsed.trimSegments;
+    }
+    if (parsed.contracts !== undefined) {
+      config.codegen.contracts = parsed.contracts;
+    }
+    if (parsed.tableIds !== undefined) {
+      config.codegen.tableIds = parsed.tableIds;
     }
   }
 
