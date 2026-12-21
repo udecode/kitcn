@@ -15,6 +15,7 @@ Options:
   --api <dir>       Output directory (default from config)
   --scope <mode>    Generation scope: all | auth | orm
   --config <path>   Config path override
+  --env-file <path> Select an existing Convex deployment
   --debug           Show detailed output`;
 
 export const handleCodegenCommand = async (

@@ -1,0 +1,32 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "r=\"$(git rev-parse --show-toplevel)\"; { [ ! -f \"$r/.agents/pstack/head.mjs\" ] || node \"$r/.agents/pstack/head.mjs\"; } || true",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "payload=$(cat); r=\"$(git rev-parse --show-toplevel)\"; { [ ! -f \"$r/.agents/pstack/setup.mjs\" ] || printf '%s' \"$payload\" | node \"$r/.agents/pstack/setup.mjs\" --hook --install 'bun install --frozen-lockfile' --installs node_modules --env .env --env .env.local --env example/.env.local --env example/convex/.env; } || true",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit|apply_patch|mcp__.*__delegate_task|delegate_task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$(git rev-parse --show-toplevel)/.agents/pstack/guard.mjs\"; [ ! -f \"$f\" ] || node \"$f\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -73,6 +73,37 @@ describe('cli/env', () => {
     }
   });
 
+  test('pushEnv omits the direct deployment admin key from failure messages', async () => {
+    const dir = mkTempDir();
+    const oldCwd = process.cwd();
+    process.chdir(dir);
+
+    try {
+      const result = pushEnv(
+        {
+          sourceContent: 'FOO=bar\n',
+          targetArgs: [
+            '--url',
+            'https://explicit.example',
+            '--admin-key',
+            'fake-admin',
+          ],
+        },
+        {
+          runCommand: async () => ({
+            exitCode: 1,
+            stdout: '',
+            stderr: 'Fake request failed',
+          }),
+        }
+      );
+      await expect(result).rejects.toThrow('Fake request failed');
+      await expect(result).rejects.not.toThrow('fake-admin');
+    } finally {
+      process.chdir(oldCwd);
+    }
+  });
+
   test('pushEnv --from-file uses the provided file instead of convex/.env', async () => {
     const dir = mkTempDir();
     fs.mkdirSync(path.join(dir, 'convex'), { recursive: true });

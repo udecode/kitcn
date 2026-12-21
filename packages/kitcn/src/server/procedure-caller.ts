@@ -1,12 +1,19 @@
-import type { FunctionReference, FunctionReturnType } from 'convex/server';
+import type {
+  FunctionArgs,
+  FunctionReference,
+  FunctionReturnType,
+  RegisteredAction,
+  RegisteredMutation,
+  RegisteredQuery,
+} from 'convex/server';
 import type { GenericId } from 'convex/values';
 import {
   type DataTransformerOptions,
+  type DecodeWireDate,
   decodeWire,
   encodeWire,
 } from '../crpc/transformer';
 import type { EmptyObject } from '../internal/upstream';
-import type { CRPCFunctionTypeHint } from './builder';
 
 type ProcedureType = 'query' | 'mutation' | 'action';
 type CallerContextType = 'query' | 'mutation';
@@ -43,25 +50,59 @@ type ProcedureHandlerType<TProcedure> = NonNullable<
   TProcedure extends { _handler?: infer THandler } ? THandler : never
 >;
 
-type ProcedureTypeHintInput<TProcedure> = TProcedure extends {
-  __kitcnTypeHint?: {
-    args: infer TArgs;
-  };
+type ProcedureFunctionRef<TProcedure> = TProcedure extends {
+  readonly __kitcnFunctionRef?: infer TRef;
 }
-  ? TArgs
+  ? Exclude<TRef, undefined> extends infer TClean
+    ? [TClean] extends [never]
+      ? never
+      : [TClean] extends [AnyProcedureFunctionReference]
+        ? TClean
+        : never
+    : never
   : never;
 
-type ProcedureTypeHintOutput<TProcedure> = TProcedure extends {
-  __kitcnTypeHint?: {
-    returns: infer TReturns;
-  };
-}
-  ? TReturns
-  : never;
+type ProcedureRefInput<TProcedure> = [
+  ProcedureFunctionRef<TProcedure>,
+] extends [never]
+  ? never
+  : DecodeWireDate<FunctionArgs<ProcedureFunctionRef<TProcedure>>>;
+
+type ProcedureRefOutput<TProcedure> = [
+  ProcedureFunctionRef<TProcedure>,
+] extends [never]
+  ? never
+  : DecodeWireDate<FunctionReturnType<ProcedureFunctionRef<TProcedure>>>;
+
+type RawRegisteredProcedureInput<TProcedure> =
+  TProcedure extends RegisteredQuery<any, infer TArgs, any>
+    ? TArgs
+    : TProcedure extends RegisteredMutation<any, infer TArgs, any>
+      ? TArgs
+      : TProcedure extends RegisteredAction<any, infer TArgs, any>
+        ? TArgs
+        : never;
+
+type RawRegisteredProcedureOutput<TProcedure> =
+  TProcedure extends RegisteredQuery<any, any, infer TReturns>
+    ? Awaited<TReturns>
+    : TProcedure extends RegisteredMutation<any, any, infer TReturns>
+      ? Awaited<TReturns>
+      : TProcedure extends RegisteredAction<any, any, infer TReturns>
+        ? Awaited<TReturns>
+        : never;
+
+type RegisteredProcedureInput<TProcedure> = DecodeWireDate<
+  RawRegisteredProcedureInput<TProcedure>
+>;
+
+type RegisteredProcedureOutput<TProcedure> = DecodeWireDate<
+  RawRegisteredProcedureOutput<TProcedure>
+>;
 
 type InferredHandlerInput<TProcedure> =
   ProcedureHandlerType<TProcedure> extends (
-    ctx: unknown,
+    ctx: any,
     input: infer TInput,
     ...rest: any[]
   ) => unknown
@@ -73,17 +114,21 @@ type InferredHandlerOutput<TProcedure> =
     ? Awaited<TResult>
     : never;
 
-type ProcedureInput<TProcedure> = [ProcedureTypeHintInput<TProcedure>] extends [
+type ProcedureInput<TProcedure> = [ProcedureRefInput<TProcedure>] extends [
   never,
 ]
-  ? InferredHandlerInput<TProcedure>
-  : ProcedureTypeHintInput<TProcedure>;
+  ? [RegisteredProcedureInput<TProcedure>] extends [never]
+    ? InferredHandlerInput<TProcedure>
+    : RegisteredProcedureInput<TProcedure>
+  : ProcedureRefInput<TProcedure>;
 
-type ProcedureOutput<TProcedure> = [
-  ProcedureTypeHintOutput<TProcedure>,
-] extends [never]
-  ? InferredHandlerOutput<TProcedure>
-  : ProcedureTypeHintOutput<TProcedure>;
+type ProcedureOutput<TProcedure> = [ProcedureRefOutput<TProcedure>] extends [
+  never,
+]
+  ? [RegisteredProcedureOutput<TProcedure>] extends [never]
+    ? InferredHandlerOutput<TProcedure>
+    : RegisteredProcedureOutput<TProcedure>
+  : ProcedureRefOutput<TProcedure>;
 
 type ProcedureCallableWithOutput<TProcedure, TOutput> =
   keyof ProcedureInput<TProcedure> extends never
@@ -179,10 +224,14 @@ type BuildPathShape<TSegments extends string[], TValue> = TSegments extends [
     }
   : never;
 
+// Direct PromiseLike unwrap preserves Convex's phantom Registered* alias
+// parameters, which TypeScript's built-in Awaited<T> strips.
+type UnwrapPromise<T> = T extends PromiseLike<infer U> ? UnwrapPromise<U> : T;
+
 type ResolverOutput<TResolver> = TResolver extends (
   ...args: any[]
 ) => infer TResult
-  ? Awaited<TResult>
+  ? UnwrapPromise<TResult>
   : never;
 
 type RegistryEntryToPathShape<
@@ -346,16 +395,14 @@ type ProcedureTypeFromFunctionReference<
 
 export type ProcedureFromFunctionReference<
   TFunctionReference extends AnyProcedureFunctionReference,
-> = CRPCFunctionTypeHint<
-  TFunctionReference['_args'],
-  FunctionReturnType<TFunctionReference>
-> & {
+> = {
+  readonly __kitcnFunctionRef?: TFunctionReference;
   _crpcMeta?: {
     type?: ProcedureTypeFromFunctionReference<TFunctionReference>;
   };
   _handler?: (
     ctx: unknown,
-    input: TFunctionReference['_args']
+    input: FunctionArgs<TFunctionReference>
   ) =>
     | FunctionReturnType<TFunctionReference>
     | Promise<FunctionReturnType<TFunctionReference>>;

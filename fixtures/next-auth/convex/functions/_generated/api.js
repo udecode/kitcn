@@ -11,11 +11,32 @@
 const functionName = Symbol.for("functionName");
 const toReferencePath = Symbol.for("toReferencePath");
 
-function makeFunctionReference(name) {
-  return {
-    [functionName]: name,
-    [Symbol.toStringTag]: "FunctionReference",
-  };
+function createApi(pathParts = []) {
+  return new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (typeof prop === "string") {
+          return createApi([...pathParts, prop]);
+        }
+        if (prop === functionName) {
+          if (pathParts.length < 2) {
+            const found = ["api", ...pathParts].join(".");
+            throw new Error(
+              "API path is expected to be of the form `api.moduleName.functionName`. Found: `" + found + "`",
+            );
+          }
+          const modulePath = pathParts.slice(0, -1).join("/");
+          const exportName = pathParts[pathParts.length - 1];
+          return exportName === "default" ? modulePath : modulePath + ":" + exportName;
+        }
+        if (prop === Symbol.toStringTag) {
+          return "FunctionReference";
+        }
+        return undefined;
+      },
+    },
+  );
 }
 
 function makeComponentReference(referencePath) {
@@ -33,12 +54,6 @@ function makeComponentReference(referencePath) {
  * const myFunctionReference = api.myModule.myFunction;
  * ```
  */
-export const api = {
-
-};
-
-export const internal = {
-
-};
-
+export const api = createApi();
+export const internal = createApi();
 export const components = {};

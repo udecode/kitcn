@@ -12,7 +12,7 @@ const autoReleaseWorkflowPath = new URL(
 );
 const packageJsonPath = new URL('../../package.json', import.meta.url);
 
-test('release workflow uses the copied GitHub Release path', async () => {
+test('release workflow uses raw Changesets release notes without AI rewrite', async () => {
   const workflow = await readFile(releaseWorkflowPath, 'utf8');
 
   assert.match(workflow, /branches:\s*\[main\]/);
@@ -21,7 +21,7 @@ test('release workflow uses the copied GitHub Release path', async () => {
     workflow,
     /!contains\(github\.event\.head_commit\.message, '\[skip release\]'\)/
   );
-  assert.match(workflow, /actions\/create-github-app-token/);
+  assert.match(workflow, /actions\/create-github-app-token@[0-9a-f]{40}/);
   assert.match(workflow, /tooling\/scripts\/auto-release-pr\.mjs/);
   assert.match(workflow, /tooling\/scripts\/prepare-release-changesets\.mjs/);
   assert.match(workflow, /createGithubReleases:\s*false/);
@@ -30,35 +30,31 @@ test('release workflow uses the copied GitHub Release path', async () => {
   assert.match(workflow, /node tooling\/scripts\/published-package-tags\.mjs/);
   assert.match(workflow, /refs\/tags\/\$\{tag\}:refs\/tags\/\$\{tag\}/);
   assert.match(workflow, /node tooling\/scripts\/release-notes\.mjs/);
-  assert.match(workflow, /anthropics\/claude-code-action\/base-action/);
   assert.match(
     workflow,
-    /node tooling\/scripts\/release-notes\.mjs add-package-changelogs "\$\{RAW_PATH\}\.final"/
+    /node tooling\/scripts\/release-notes\.mjs add-package-changelogs "\$RAW_PATH"/
   );
-  assert.match(workflow, /touch "\$\{RAW_PATH\}\.final\.validated"/);
-  assert.match(
-    workflow,
-    /-f "\$\{RAW_PATH\}\.final" && -f "\$\{RAW_PATH\}\.final\.validated"/
-  );
-  assert.match(workflow, /Ignoring unvalidated AI-rewritten release notes/);
   assert.match(workflow, /gh release (create|edit)/);
   assert.match(
     workflow,
     /gh pr merge "\$RELEASE_PR" --squash --delete-branch --admin/
   );
+  assert.doesNotMatch(workflow, /claude-code-action/);
+  assert.doesNotMatch(workflow, /release-notes-rewrite/);
   assert.doesNotMatch(workflow, /sync-version-package-releases/);
   assert.doesNotMatch(workflow, /sync-release-artifacts/);
   assert.doesNotMatch(workflow, /templates\/release-sync-failure/);
   assert.doesNotMatch(workflow, /branches:\s*[\s\S]*-\s*next/);
 });
 
-test('auto-release checkbox workflow imports the canonical helper', async () => {
+test('auto-release checkbox workflow runs on same-repo pull_request and reads changeset files', async () => {
   const workflow = await readFile(autoReleaseWorkflowPath, 'utf8');
 
   assert.match(workflow, /github\.repository == 'udecode\/kitcn'/);
   assert.match(workflow, /github\.event\.pull_request\.head\.sha/);
-  assert.match(workflow, /github\.event\.repository\.default_branch/);
   assert.match(workflow, /tooling\/scripts\/auto-release-pr\.mjs/);
+  assert.match(workflow, /readFile/);
+  assert.doesNotMatch(workflow, /pull_request_target/);
 });
 
 test('package scripts expose CI version and release commands only', async () => {

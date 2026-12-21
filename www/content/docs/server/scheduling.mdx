@@ -73,6 +73,32 @@ export default crons;
 **Note:** Always import `internal` from `./_generated/api`, even for functions in the same file.
 </Callout>
 
+### Typed References for Crons, Workpool, and Workflow
+
+cRPC procedures return standard Convex `RegisteredQuery`, `RegisteredMutation`, and `RegisteredAction` types with visibility preserved, so `internal.*` and `api.*` from `./_generated/api` carry exact argument and return types for `cronJobs()`, `@convex-dev/workpool`, and `@convex-dev/workflow`:
+
+```ts title="convex/functions/workflows/overdue.ts" showLineNumbers {1-2,7-14}
+import { decodeWire, encodeWire } from 'kitcn/server';
+import { internal } from '../_generated/api';
+
+// Raw FunctionReference callers (cronJobs, Workpool, Workflow, ctx.scheduler, ctx.run*)
+// bypass cRPC transformers, so z.date() fields are typed as CRPCWireDate.
+// Pass encodeWire({...}) inline so z.enum and z.literal fields stay narrowed.
+const overdue = decodeWire(
+  await step.runQuery(
+    internal.todoInternal.getUsersWithOverdueTodos,
+    encodeWire({
+      hoursOverdue: 24,
+      since: new Date(),
+    })
+  )
+);
+```
+
+- **Wire dates on raw references:** Raw Convex `FunctionReference` APIs do not run cRPC client or caller transformers. Procedures with `z.date()` inputs or outputs expose `CRPCWireDate` on `internal.*` and `api.*`. Pass `encodeWire({...})` inline (or annotate the object variable explicitly so `z.enum` and `z.literal` values do not widen to `string`) and wrap return values with `decodeWire(...)` from `kitcn/server`. Note that `encodeWire({...})` is a function call return value, so TypeScript skips excess-property checks on extra top-level keys (Convex's runtime argument validator still rejects unknown keys).
+- **Custom transformers:** If you pass a custom `transformer` to `initCRPC.create({ transformer })`, pass that same transformer as the second argument: `encodeWire(payload, transformer)` and `decodeWire(result, transformer)`.
+- **Internal codegen helper:** Do not use `createGeneratedFunctionReference` for raw Convex APIs; it is internal codegen plumbing carrying decoded types for generated client and caller runtimes rather than wire-honest raw `FunctionReference` types.
+
 ### Cron Expressions
 
 Common cron patterns:

@@ -198,11 +198,10 @@ Dev loop: change schema/procedures → `kitcn dev` → use generated artifacts.
 
 ## Configuration
 
-```json title="convex.json" showLineNumbers {2,4-5,7}
+```json title="convex.json" showLineNumbers {2,4,6}
 {
   "functions": "convex/functions",
   "codegen": {
-    "staticApi": true,
     "staticDataModel": true
   },
   "typescriptCompiler": "tsgo"
@@ -212,8 +211,8 @@ Dev loop: change schema/procedures → `kitcn dev` → use generated artifacts.
 | Option | Purpose |
 |--------|---------|
 | `functions` | Directory containing your Convex functions |
-| `codegen.staticApi` | Generate static API types for better inference |
 | `codegen.staticDataModel` | Generate static data model types |
+| `codegen.staticApi` | Optional opt-in (`false` by default). Keep omitted so `_generated/api` infers exact TypeScript types for cRPC procedures, including recursive `JsonValue` and inferred outputs. Enabling `"staticApi": true` trades those types for faster typechecking on very large backends by reading runtime validators instead, which widens recursive `JsonValue` and omitted `.output(...)` returns to `any` on `_generated/api`. |
 | `typescriptCompiler` | Use `"tsgo"` for native TypeScript 7 support |
 
 ## Next Steps

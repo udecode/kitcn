@@ -57,7 +57,7 @@ export type ResolveIfSet<T, TFallback> = T extends UnsetMarker ? TFallback : T;
 export type MergeZodObjects<T, U> =
   T extends z.ZodObject<infer A>
     ? U extends z.ZodObject<infer B>
-      ? z.ZodObject<Simplify<A & B>>
+      ? z.ZodObject<Simplify<Omit<A, keyof B> & B>>
       : T
     : T;
 

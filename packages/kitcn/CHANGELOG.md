@@ -1,5 +1,129 @@
 # kitcn
 
+## 0.35.0
+
+### Minor Changes
+
+- [#509](https://github.com/udecode/kitcn/pull/509) [`694c83c`](https://github.com/udecode/kitcn/commit/694c83c6ef94016214159a008e9843d5d6f296d4) Thanks [@MikeyZhang75](https://github.com/MikeyZhang75)! - ## Breaking changes
+
+  - Remove `CRPCFunctionTypeHint` and `__kitcnTypeHint` from `kitcn/server`. Procedures now return standard Convex `RegisteredQuery`, `RegisteredMutation`, and `RegisteredAction` types directly, so read procedure reference types via `FunctionReferenceFromExport<typeof myProcedure>` or native `internal.*` and `api.*` references from `./_generated/api`.
+  - Type `z.date()` inputs and outputs as `CRPCWireDate` on raw Convex `FunctionReference` signatures (`internal.*` and `api.*`). Raw Convex callers (`cronJobs()`, Workpool, Workflow, `ctx.scheduler`, `ctx.run*`) bypass cRPC transformers, so pass inline `encodeWire({...})` and wrap results with `decodeWire(...)` from `kitcn/server`. Generated cRPC clients and `create<Module>Caller` / `create<Module>Handler` continue to accept and return `Date` automatically.
+  - Omit `"staticApi": true` from default `convex.json` configs created by `kitcn init` while keeping `"staticDataModel": true`, so Convex generates dynamic `_generated/api` types by default. Very large backends can still opt into `"staticApi": true` in `convex.json`.
+
+  ```ts
+  // Before
+  import type { CRPCFunctionTypeHint } from "kitcn/server";
+  import { createGeneratedFunctionReference } from "kitcn/server";
+
+  type MyHint = typeof myProcedure.__kitcnTypeHint;
+
+  const ref = createGeneratedFunctionReference<
+    "query",
+    "internal",
+    typeof import("./jobs/queue").forDispatch
+  >("jobs/queue:forDispatch");
+  await step.runQuery(ref, { jobIds: ["job-1"] });
+
+  // After
+  import type { FunctionReferenceFromExport } from "convex/server";
+  import { decodeWire, encodeWire } from "kitcn/server";
+  import { internal } from "./_generated/api";
+
+  type MyRef = FunctionReferenceFromExport<typeof myProcedure>;
+
+  await step.runQuery(internal.jobs.queue.forDispatch, { jobIds: ["job-1"] });
+
+  // For procedures using z.date(), pass encodeWire inline and decodeWire the result:
+  const overdue = decodeWire(
+    await step.runQuery(
+      internal.todoInternal.getUsersWithOverdueTodos,
+      encodeWire({ hoursOverdue: 24, since: new Date() })
+    )
+  );
+  ```
+
+  ## Features
+
+  - Expose exact argument types, return types, and `public` / `internal` visibility for cRPC procedures on Convex's native `api.*` and `internal.*` from `./_generated/api`, including recursive `JsonValue`, inferred outputs, `.paginated()`, and `'use node'` `.tsx` actions.
+  - Export `CRPCWireDate`, `EncodeWireDate`, `DecodeWireDate`, and typed `encodeWire` / `decodeWire` helpers from `kitcn/server` for raw Convex `FunctionReference` calls.
+
+  ## Patches
+
+  - Support cold `kitcn codegen` on modules importing `./_generated/api` (`api`, `internal`, and `components`) or calling `encodeWire` / `decodeWire` before Convex codegen runs, and ignore exported `_generated/api` proxy references during module scanning.
+  - Fix stacked `.input()` type inference so redeclared keys take the latest schema type, matching runtime validation.
+  - Fix `createGenericCallerFactory` and `createGenericHandlerFactory` type inference for async direct-export procedure resolvers and strict handler function types.
+
+## 0.34.1
+
+### Patch Changes
+
+- [#504](https://github.com/udecode/kitcn/pull/504) [`28b6682`](https://github.com/udecode/kitcn/commit/28b66826db4b344df64da5283e8b9e5f307016fd) Thanks [@ghandic](https://github.com/ghandic)! - ## Patches
+
+  - Fix `kitcn migrate up`, `migrate down`, `deploy` and `dev` so each migration step runs with its own `batchSize`. The CLI sends a batch size only when `--migrations-batch-size` or `batchSize` in the `kitcn.json` migrations config sets one, and a step without `batchSize` runs 128 documents per batch.
+
+## 0.34.0
+
+### Minor Changes
+
+- [#494](https://github.com/udecode/kitcn/pull/494) [`182403a`](https://github.com/udecode/kitcn/commit/182403a7c4c6976a96b1fdbaf842bfa98904386e) Thanks [@EfficiencyCorp](https://github.com/EfficiencyCorp)! - ## Breaking changes
+
+  - Build ORM tables on first use. `convexTable(...)` no longer throws definition errors (invalid indexes, constraints, extra config). They throw when the schema is pushed, when `kitcn codegen` runs, or when `schema.export()` is called.
+
+  ```ts
+  // Before: throws here
+  const posts = convexTable("posts", { text: text() }, () => [
+    searchIndex("s"),
+  ]);
+
+  // After: throws on push and codegen, or in a test with schema.export()
+  const schema = defineSchema({ posts });
+  schema.export();
+  ```
+
+  - Reference columns in extra config through the table argument. A column builder variable shared across tables and used directly in an index throws an ownership error at push.
+
+  ```ts
+  // Before
+  const tenantId = text().notNull();
+  const a = convexTable("a", { tenantId }, () => [index("a_t").on(tenantId)]);
+
+  // After
+  const a = convexTable("a", { tenantId }, (t) => [
+    index("a_t").on(t.tenantId),
+  ]);
+  ```
+
+  - Require `rlsPolicy(...).link(table)` at module scope, in `schema.ts` or in the module that declares the table. A linked policy applies to its table as soon as it is linked.
+
+  ```ts
+  // Before: linked inside another table's extra config
+  const posts = convexTable("posts", { body: text() }, () => [
+    rlsPolicy("read_users", { for: "select" }).link(users),
+  ]);
+
+  // After: link at module scope
+  export const readUsers = rlsPolicy("read_users", { for: "select" }).link(
+    users
+  );
+  ```
+
+  ## Patches
+
+  - Preserve self-referencing foreign keys whose callbacks read table metadata through `getTableConfig`.
+  - Preserve foreign-key targets and required fields when column builders are reused across tables or in a discriminator.
+  - Improve cold Convex function start: a query or insert builds only the tables it touches, and query contexts no longer build every table's query builder and foreign-key graph. The first update or delete still reads every table's foreign keys, and `createOrm` without the aggregate capability still builds every table.
+  - Fix broken `references(() => ...)` callbacks surfacing on the first ORM call instead of on push, and passing on a retry.
+  - Improve `kitcn codegen` speed on large projects: a module that many Convex modules import evaluates once per run instead of once per importer.
+
+### Patch Changes
+
+- [#495](https://github.com/udecode/kitcn/pull/495) [`a2eb3fe`](https://github.com/udecode/kitcn/commit/a2eb3fee2bfa51191715ae6b99df0980570af47c) Thanks [@EfficiencyCorp](https://github.com/EfficiencyCorp)! - ## Patches
+
+  - Support Convex 1.50.x and 1.51.x in `kitcn`. New apps install Convex 1.51.0.
+  - Support `--env-file` in standalone `kitcn init` and `kitcn codegen` to generate bindings against an existing deployment while keeping the project default.
+  - Fix `kitcn dev --env-file` using a different Convex account during initialization or environment sync than during the main dev process.
+  - Fix Better Auth creates that carry their own id (`forceAllowId`) failing with `` Unexpected field `_id`  ``: organization invitations on Better Auth 1.7.16 with default options, and `reserveVerificationValue` (magic link and email OTP for unverified users, SIWE, SAML). The row now gets its Convex id, and Better Auth reads it back under that id. A second `reserveVerificationValue` for the same identifier is still refused while the first row exists. A forced-id `oauthClientAssertion` create (`private_key_jwt`) is refused, so a replayed assertion cannot get in.
+
 ## 0.33.12
 
 ### Patch Changes
