@@ -146,10 +146,10 @@ const EXCLUDED_FILES = new Set([
 ]);
 const EXPORTED_CONST_CAPTURE_REGEX = /export\s+const\s+([a-zA-Z_$][\w$]*)\s*=/g;
 const CHAINED_PROCEDURE_CAPTURE_REGEX = /\.\s*(?:query|mutation|action)\s*\(/;
-const EXPORTED_NATIVE_HANDLER_CAPTURE_REGEX =
-  /export\s+const\s+([a-zA-Z_$][\w$]*)\s*=\s*(?:[\w$]+\.)?(?:query|mutation|action|internalQuery|internalMutation|internalAction)\s*\(/g;
-const EXPORTED_ORM_API_DESTRUCTURE_CAPTURE_REGEX =
-  /export\s+const\s*\{([^}]+)\}\s*=\s*orm\.api\s*\(\s*\)\s*;?/g;
+const EXPORTED_NATIVE_HANDLER_TEST_REGEX =
+  /export\s+const\s+[a-zA-Z_$][\w$]*\s*=\s*(?:[\w$]+\.)?(?:query|mutation|action|internalQuery|internalMutation|internalAction)\s*\(/;
+const EXPORTED_ORM_API_DESTRUCTURE_TEST_REGEX =
+  /export\s+const\s*\{[^}]+\}\s*=\s*orm\.api\s*\(\s*\)\s*;?/;
 const DIRECT_CODEGEN_META_CAPTURE_REGEX = /\b_crpc(?:Meta|HttpRoute)\b/;
 
 /**
@@ -163,6 +163,7 @@ export function isValidConvexFile(file: string): boolean {
   if (file.endsWith('.spec.ts')) return false;
   if (file.endsWith('.testing.ts')) return false;
   if (file.endsWith('.typecheck.ts')) return false;
+  if (file.endsWith('.vitest.ts') || file.endsWith('.vitest.tsx')) return false;
   if (file.startsWith('generated/')) return false;
 
   // Skip private files/directories (prefixed with _)
@@ -192,17 +193,16 @@ export function hasPotentialCodegenExports(
     return true;
   }
 
-  if (
-    Array.from(source.matchAll(EXPORTED_NATIVE_HANDLER_CAPTURE_REGEX)).length
-  ) {
+  if (EXPORTED_NATIVE_HANDLER_TEST_REGEX.test(source)) {
     return true;
   }
 
-  if (
-    Array.from(source.matchAll(EXPORTED_ORM_API_DESTRUCTURE_CAPTURE_REGEX))
-      .length
-  ) {
+  if (EXPORTED_ORM_API_DESTRUCTURE_TEST_REGEX.test(source)) {
     return true;
+  }
+
+  if (!CHAINED_PROCEDURE_CAPTURE_REGEX.test(source)) {
+    return false;
   }
 
   const exportConstMatches = Array.from(

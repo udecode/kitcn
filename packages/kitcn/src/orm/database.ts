@@ -240,29 +240,80 @@ export function createDatabase<TSchema extends TablesRelationalConfig>(
       db
     ) as unknown as GenericDatabaseWriter<any>;
 
-    const query: any = {};
-    const edgesBySourceTable = getEdgesBySourceTable(edgeMetadata);
+    const queryTarget: Record<PropertyKey, unknown> = {};
+    const queryBuilders = Object.create(null) as Record<
+      string,
+      RelationalQueryBuilder<any, any>
+    >;
+    let edgesBySourceTable: Map<string, EdgeMetadata[]> | undefined;
 
-    for (const [tableName, tableConfig] of Object.entries(schema)) {
-      let builder: RelationalQueryBuilder<any, any> | undefined;
-      Object.defineProperty(query, tableName, {
-        configurable: true,
-        enumerable: true,
-        get: () => {
-          builder ??= new RelationalQueryBuilder(
-            schema,
-            tableConfig,
-            edgesBySourceTable.get(tableConfig.name) ?? NO_EDGES,
-            baseDb,
-            edgeMetadata, // M6.5 Phase 2: Pass all edges for nested relation loading
-            rls,
-            options?.relationLoading,
-            options?.vectorSearch
-          );
-          return builder;
-        },
-      });
-    }
+    const getQueryBuilder = (tableName: string) => {
+      const existing = queryBuilders[tableName];
+      if (existing) {
+        return existing;
+      }
+      if (!Object.hasOwn(schema, tableName)) {
+        return;
+      }
+      edgesBySourceTable ??= getEdgesBySourceTable(edgeMetadata);
+      const tableConfig = schema[tableName];
+      const builder = new RelationalQueryBuilder(
+        schema,
+        tableConfig,
+        edgesBySourceTable.get(tableConfig.name) ?? NO_EDGES,
+        baseDb,
+        edgeMetadata, // M6.5 Phase 2: Pass all edges for nested relation loading
+        rls,
+        options?.relationLoading,
+        options?.vectorSearch
+      );
+      queryBuilders[tableName] = builder;
+      return builder;
+    };
+
+    const query: any = new Proxy(queryTarget, {
+      get(target, prop, receiver) {
+        if (
+          typeof prop === 'string' &&
+          !Object.hasOwn(target, prop) &&
+          Object.hasOwn(schema, prop)
+        ) {
+          return getQueryBuilder(prop);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      has(target, prop) {
+        return (
+          (typeof prop === 'string' && Object.hasOwn(schema, prop)) ||
+          Reflect.has(target, prop)
+        );
+      },
+      ownKeys(target) {
+        const schemaKeys = Object.keys(schema);
+        const targetKeys = Reflect.ownKeys(target);
+        if (targetKeys.length === 0) {
+          return schemaKeys;
+        }
+        const merged = new Set<string | symbol>(schemaKeys);
+        for (const key of targetKeys) {
+          merged.add(key);
+        }
+        return [...merged];
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (Object.hasOwn(target, prop)) {
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        }
+        if (typeof prop === 'string' && Object.hasOwn(schema, prop)) {
+          return {
+            configurable: true,
+            enumerable: true,
+            get: () => getQueryBuilder(prop),
+          };
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
 
     const isWriter =
       typeof (db as any).insert === 'function' &&

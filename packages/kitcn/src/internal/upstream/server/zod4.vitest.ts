@@ -191,6 +191,46 @@ describe('zod4 (vendored)', () => {
     });
   });
 
+  test('skipZodArgsValidation declares validator and picks declared keys without running Zod parse', async () => {
+    const zQuery = zCustomQuery(
+      query,
+      customCtx(async () => ({}))
+    );
+
+    // Default behavior (skipZodArgsValidation omitted / false) validates and transforms args.
+    const defaultFn = zQuery({
+      args: {
+        name: z.string().transform((value) => value.trim().toUpperCase()),
+      },
+      handler: async (_ctx, args) => args,
+    });
+    await expect(
+      (defaultFn as any)._handler({}, { name: '  ada  ', extra: 'dropped' })
+    ).resolves.toEqual({ name: 'ADA' });
+    await expect(
+      (defaultFn as any)._handler({}, { name: 123 })
+    ).rejects.toThrow();
+
+    // Opt-in skipZodArgsValidation skips Zod transform/validation while keeping
+    // the Convex args validator and top-level key picking intact.
+    const skippedFn = zQuery({
+      args: {
+        name: z.string().transform((value) => value.trim().toUpperCase()),
+      },
+      skipZodArgsValidation: true,
+      handler: async (_ctx, args) => args,
+    });
+    expect(JSON.parse((skippedFn as any).exportArgs())).toMatchObject({
+      type: 'object',
+      value: {
+        name: { optional: false },
+      },
+    });
+    await expect(
+      (skippedFn as any)._handler({}, { name: '  ada  ', extra: 'dropped' })
+    ).resolves.toEqual({ name: '  ada  ' });
+  });
+
   test('the args schema is built once per procedure, not once per request', async () => {
     let shapeReads = 0;
     const shape = new Proxy(

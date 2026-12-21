@@ -211,7 +211,26 @@ function warnAboutStaleLookup(
   );
 }
 
+function hasLookupEntries(lookup: ProcedureNameLookup): boolean {
+  for (const key in lookup) {
+    if (Object.hasOwn(lookup, key) && (lookup[key]?.length ?? 0) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function inferProcedureNameFromCallsite(): string | undefined {
+  const existing = (globalThis as Record<string, unknown>)[LOOKUP_KEY];
+  if (!existing || typeof existing !== 'object') {
+    return;
+  }
+
+  const lookup = existing as ProcedureNameLookup;
+  if (!hasLookupEntries(lookup)) {
+    return;
+  }
+
   const location = captureCallsite();
   if (!location) {
     return;
@@ -222,7 +241,7 @@ export function inferProcedureNameFromCallsite(): string | undefined {
     return;
   }
 
-  const entries = getGlobalLookup()[relativeFilePath];
+  const entries = lookup[relativeFilePath];
   if (!entries || entries.length === 0) {
     return;
   }

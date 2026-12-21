@@ -240,6 +240,97 @@ describe('lazy tables', () => {
     expect(built).toEqual([]);
   });
 
+  test('db.query proxy preserves keys, descriptors, entries, skipRules, and withoutTriggers without eager work', async () => {
+    const { built, schema } = createTrackedSchema('lazy_proxy', 10);
+    const orm = createOrm({
+      schema,
+      capabilities: [aggregateCapability()],
+    });
+    const db = orm.db(createReader()) as any;
+
+    expect('lazy_proxy_users' in db.query).toBe(true);
+    expect('lazy_proxy_posts' in db.query).toBe(true);
+    expect('nonexistent' in db.query).toBe(false);
+
+    const keys = Object.keys(db.query);
+    expect(keys).toContain('lazy_proxy_users');
+    expect(keys).toContain('lazy_proxy_posts');
+    // Reading keys and descriptors must not build any table definitions.
+    expect(built).toEqual([]);
+
+    const postsDesc = Object.getOwnPropertyDescriptor(
+      db.query,
+      'lazy_proxy_posts'
+    );
+    expect(postsDesc?.enumerable).toBe(true);
+    expect(postsDesc?.configurable).toBe(true);
+    expect(postsDesc?.get).toBeFunction();
+    const postsBuilder = db.query.lazy_proxy_posts;
+    expect(postsDesc?.get?.()).toBe(postsBuilder);
+
+    const entries = Object.entries(db.query);
+    expect(entries.map(([key]) => key)).toEqual(keys);
+    expect(entries.find(([key]) => key === 'lazy_proxy_posts')?.[1]).toBe(
+      postsBuilder
+    );
+
+    const skipPostsBuilder = db.skipRules.query.lazy_proxy_posts;
+    expect(skipPostsBuilder).toBeDefined();
+    expect(skipPostsBuilder).not.toBe(postsBuilder);
+
+    const withoutTriggersBuilder = await db.withoutTriggers(
+      async (inner: any) => inner.query.lazy_proxy_posts
+    );
+    expect(withoutTriggersBuilder).toBeDefined();
+    expect(built).toEqual([]);
+  });
+
+  test('db.query proxy handles symbol keys, prototype properties, and unknown keys without building tables', () => {
+    const { built, schema } = createTrackedSchema('lazy_proxy_edge', 5);
+    const orm = createOrm({
+      schema,
+      capabilities: [aggregateCapability()],
+    });
+    const db = orm.db(createReader()) as any;
+    const customSymbol = Symbol('customQueryMeta');
+
+    // Symbol keys (well-known and custom)
+    expect(db.query[Symbol.toStringTag]).toBeUndefined();
+    expect(Object.prototype.toString.call(db.query)).toBe('[object Object]');
+    expect(db.query[customSymbol]).toBeUndefined();
+    expect(customSymbol in db.query).toBe(false);
+    expect(
+      Object.getOwnPropertyDescriptor(db.query, customSymbol)
+    ).toBeUndefined();
+
+    // Own symbol properties assigned on db.query remain accessible
+    db.query[customSymbol] = 'attached';
+    expect(db.query[customSymbol]).toBe('attached');
+    expect(customSymbol in db.query).toBe(true);
+    expect(Reflect.ownKeys(db.query)).toContain(customSymbol);
+
+    // Prototype properties
+    expect(db.query.toString).toBe(Object.prototype.toString);
+    expect(db.query.toString()).toBe('[object Object]');
+    expect(db.query.valueOf).toBe(Object.prototype.valueOf);
+    expect(db.query.valueOf()).toBe(db.query);
+    expect(db.query.constructor).toBe(Object);
+    expect('toString' in db.query).toBe(true);
+    expect(Object.hasOwn(db.query, 'toString')).toBe(false);
+    expect(
+      Object.getOwnPropertyDescriptor(db.query, 'toString')
+    ).toBeUndefined();
+
+    // Unknown non-schema keys
+    expect(db.query.unknown_table).toBeUndefined();
+    expect('unknown_table' in db.query).toBe(false);
+    expect(
+      Object.getOwnPropertyDescriptor(db.query, 'unknown_table')
+    ).toBeUndefined();
+
+    expect(built).toEqual([]);
+  });
+
   test('the validator builds once, on first read', () => {
     const { validatorReads, users } = createTrackedSchema('lazy_validator', 0);
 
