@@ -1,0 +1,3 @@
+# Git and worktrees
+
+- **Git.** Before a nontrivial edit, check only `git branch --show-current`. Ignore unrelated diffs and never reset work you did not write. Reset proof cases in a fresh detached worktree; never run `git stash` or `git fetch --depth` (shared across worktrees). Remove only extra worktrees this run created or `cleanup`-safe ones; leave your own for `cleanup`. Remove via `git worktree remove --force <path>` and confirm with `git worktree list`; never run `git worktree prune`. In any new worktree created for a proof or seat, run `node .agents/pstack/setup.mjs` (matching the `SessionStart` hook's `--install`/`--env` args, without `--hook`) before running anything else.

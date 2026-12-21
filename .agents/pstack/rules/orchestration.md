@@ -1,0 +1,12 @@
+# Orchestration and effort
+
+- **Orchestration and effort.** Antigravity in T3 Code leads on `gemini-4-neon @high` (`xhigh` only for `strongest judgment`); Claude Code runs `opus` (`@.claude/pstack-models.md`); Codex runs `gpt-6.3-astra` (`~/.codex/pstack-models.md`). Local overrides live in git-ignored `.claude/pstack-models.local.md`. Any omitted >1 KB T3 MCP tool runs via `acp-mcp-call`. All leads may call unmodified Antigravity (`delegate_task` or headless `agy --print=` via `cross.mjs`; never token bridges or pooling).
+  - **T3 child tiers:**
+    - `invoke_subagent` (`Model: "inherit"`, built-in `self`/`research` only, never `define_subagent`): substantial same-model child work (`verdict`, audits, parallel plan steps). Never spawn for `< 5` files; route explicit `/no-comments` to `delegate_task` (`gemini-4-neon @medium`).
+    - `delegate_task` (`mode: "async"`): panel seats (Claude `@high` per `.claude/pstack-models.md`, `gpt-6.3-astra @high`, `gemini-4-neon @high`), `gemini-4-hydrogen @low`/`@medium` read-only fact mining, `gemini-4-neon @medium` trivial acts, `claude-opus-5-5` UI builds, `strongest judgment` (`gemini-4-neon @xhigh`), or `isolation: "worktree"`. **Single-account pinning:** for same-driver `delegate_task` calls, omit `target.providerInstanceId` so children inherit the parent's active account; never pick or round-robin sibling accounts or retry quota stops on another account in-session (let `aswap` handle hard quota failover).
+    - `t3_thread_launch`: standalone top-level threads outliving the parent only; never subtasks, verdicts, or panels.
+  - **Helper effort.** Helpers inherit lead effort capped by `maxEffort` (`lead.mjs` / `codex-session-effort.mjs`); pass effort explicitly.
+    - `gemini-4-hydrogen`: strictly read-only fact mining (`@low` small lookups; `@medium` `>= 5`-file exploration/logs). Never acts (sole exception: `operator` watch).
+    - `gemini-4-neon @medium`: trivial acts (docs/changelog/sync/clip/mechanical classify, explicit `no-comments`); `opus @medium` for video transcripts.
+    - `gemini-4-neon @high`: default coding, CI fixers, plans, verdicts, triage; `opus @high` for UI builds; `codex:gpt-6.3-astra` capped at `@high`; `xhigh` for Neon `strongest judgment` only.
+  - **Calls.** Batch parallel reads, searches, and edits; never spend a turn on bookkeeping alone. Read `< 5` files in the lead; route `>= 5`-file exploration or raw logs to `gemini-4-hydrogen @medium`. Keep all judgment in the lead; confirm callers with `git grep` and read modified functions in full.
