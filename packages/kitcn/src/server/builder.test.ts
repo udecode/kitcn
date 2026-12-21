@@ -447,6 +447,100 @@ describe('server/builder', () => {
     }
   });
 
+  test('procedure creation skips stack capture when procedure name lookup is empty', () => {
+    const globals = globalThis as Record<string, unknown>;
+    const lookupKey = '__KITCN_PROCEDURE_NAME_LOOKUP__';
+    const hadLookup = Object.hasOwn(globals, lookupKey);
+    const previousLookup = globals[lookupKey];
+    const originalPrepare = Object.getOwnPropertyDescriptor(
+      Error,
+      'prepareStackTrace'
+    );
+    let touchedPrepareStackTrace = false;
+
+    Object.defineProperty(Error, 'prepareStackTrace', {
+      configurable: true,
+      get() {
+        touchedPrepareStackTrace = true;
+        return originalPrepare?.value;
+      },
+      set() {
+        touchedPrepareStackTrace = true;
+      },
+    });
+
+    try {
+      const c = initCRPC.create({
+        query: queryGeneric,
+        internalQuery: internalQueryGeneric,
+      } as any);
+
+      delete globals[lookupKey];
+      c.query.query(async () => 'unset');
+      expect(touchedPrepareStackTrace).toBe(false);
+
+      globals[lookupKey] = {};
+      c.query.query(async () => 'empty');
+      expect(touchedPrepareStackTrace).toBe(false);
+
+      globals[lookupKey] = { 'posts.ts': [] };
+      c.query.query(async () => 'empty-entries');
+      expect(touchedPrepareStackTrace).toBe(false);
+    } finally {
+      if (originalPrepare) {
+        Object.defineProperty(Error, 'prepareStackTrace', originalPrepare);
+      } else {
+        Reflect.deleteProperty(Error, 'prepareStackTrace');
+      }
+      if (hadLookup) {
+        globals[lookupKey] = previousLookup;
+      } else {
+        delete globals[lookupKey];
+      }
+    }
+  });
+
+  test('procedure input runs single Zod parse, strips extra top-level keys, and declares Convex args validator', async () => {
+    const c = initCRPC.create({
+      query: queryGeneric,
+      mutation: mutationGeneric,
+    } as any);
+
+    let transformCalls = 0;
+    const fn = c.query
+      .input(
+        z.object({
+          count: z.number().default(3),
+          label: z.string().transform((value) => {
+            transformCalls += 1;
+            return value.trim();
+          }),
+        })
+      )
+      .query(async ({ input }) => input);
+
+    expect(JSON.parse((fn as any).exportArgs())).toMatchObject({
+      type: 'object',
+      value: {
+        count: { optional: true },
+        label: { optional: false },
+      },
+    });
+
+    await expect(
+      (fn as any)._handler({}, { label: '  hello  ', extra: 'dropped' })
+    ).resolves.toEqual({ count: 3, label: 'hello' });
+    expect(transformCalls).toBe(1);
+
+    await expect(
+      (fn as any)._handler({}, { label: 123 })
+    ).rejects.toMatchObject({
+      data: {
+        ZodError: expect.any(Array),
+      },
+    });
+  });
+
   test('input schemas are merged when chained', async () => {
     const c = initCRPC.create({
       query: queryGeneric,

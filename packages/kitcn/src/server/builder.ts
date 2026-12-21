@@ -911,6 +911,11 @@ export class ProcedureBuilder<
     let fn!: Record<string, unknown>;
     fn = customFunction({
       args: typedArgs,
+      // `args` here declares the Convex validator and top-level key set only.
+      // cRPC runs `parseInput` itself below as the single authoritative Zod
+      // parse, so skipping the wire-shape Zod pass avoids a redundant async
+      // parse on every request.
+      skipZodArgsValidation: true,
       // The schema is here to generate the Convex `returns` validator only.
       // cRPC parses `.output()` itself, below, against the value the handler
       // returned; letting the zod layer parse again would re-run transforms on
