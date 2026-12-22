@@ -6,11 +6,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getFunctionName } from 'convex/server';
 import { build as esbuild } from 'esbuild';
 import { createDisabledAuthRuntime } from '../auth/generated-contract-disabled';
+import { type RunDeps, run } from './backend-core';
 import {
   generateMeta,
   getConvexConfig,
   writeRuntimePlaceholder,
 } from './codegen';
+import { handleCodegenCommand } from './commands/codegen';
 import { createProjectJiti } from './utils/project-jiti';
 
 const TABLE_DEFINITION_ERROR =
@@ -6643,4 +6645,91 @@ export default createHttpRouter({}, router({}));
     expect(source).not.toContain('resolvePluginRuntimeProcedureEntries(');
     expect(source).not.toContain('reconcilePluginLockfile(');
   });
+});
+
+test('codegen checks missing, stale and orphaned files without writes or a backend', async () => {
+  const dir = mkTempDir();
+  const oldCwd = process.cwd();
+  const server = 'convex/generated/server.ts';
+  const orphan = 'convex/generated/orphan.runtime.ts';
+  const execa = vi.fn(async () => ({
+    exitCode: 0,
+    stdout: 'backend output',
+    stderr: '',
+  }));
+  const syncEnv = vi.fn();
+  const deps = { execa: execa as unknown as RunDeps['execa'], syncEnv };
+  const output = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const report = () => {
+    expect(output).toHaveBeenCalledTimes(1);
+    const value = JSON.parse(output.mock.calls[0]![0]);
+    output.mockClear();
+    return value;
+  };
+  const check = async (...args: string[]) => {
+    const write = vi.spyOn(fs, 'writeFileSync');
+    const mkdir = vi.spyOn(fs, 'mkdirSync');
+    const remove = vi.spyOn(fs, 'rmSync');
+    try {
+      const code = await handleCodegenCommand(
+        ['codegen', '--check', '--json', ...args],
+        deps
+      );
+      expect(write).not.toHaveBeenCalled();
+      expect(mkdir).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      return { code, ...report() };
+    } finally {
+      write.mockRestore();
+      mkdir.mockRestore();
+      remove.mockRestore();
+    }
+  };
+  try {
+    process.chdir(dir);
+    writeScopedFixture(dir);
+    writeFile(
+      'convex/todos.ts',
+      `import {initCRPC} from './generated/server.js';
+      import {createTodosCaller} from './generated/todos.runtime';
+      console.info('module loaded');
+      if (!createTodosCaller) throw new Error('missing caller');
+      const c = initCRPC.meta().create();
+      export const list = c.query.query(async () => []);`
+    );
+    const missing = await check();
+    expect(missing.created).toContain(server);
+    expect(missing.code).toBe(1);
+    expect(fs.existsSync('convex/generated')).toBe(false);
+    expect(execa).not.toHaveBeenCalled();
+    expect(syncEnv).not.toHaveBeenCalled();
+    expect(await run(['codegen', '--json'], deps)).toBe(0);
+    expect(report()).toMatchObject({
+      command: 'codegen',
+      mode: 'write',
+      ok: true,
+      created: missing.created,
+    });
+    expect(execa.mock.calls[0]?.flat()).not.toContain('--json');
+    expect(await check()).toMatchObject({
+      code: 0,
+      mode: 'check',
+      ok: true,
+      unchanged: missing.created,
+    });
+    const scoped = await check('--scope', 'orm');
+    expect(scoped.deleted).toContain('convex/shared/api.ts');
+    expect(scoped.code).toBe(1);
+    const fresh = fs.readFileSync(server, 'utf8');
+    writeFile(server, 'throw new Error("stale server");');
+    expect(await check()).toMatchObject({ code: 1, updated: [server] });
+    writeFile(server, fresh);
+    writeFile(orphan, 'export {};');
+    expect(await check()).toMatchObject({ code: 1, deleted: [orphan] });
+    expect(execa).toHaveBeenCalledTimes(1);
+  } finally {
+    output.mockRestore();
+    process.chdir(oldCwd);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

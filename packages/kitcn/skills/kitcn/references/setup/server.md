@@ -227,6 +227,11 @@ lookup. It is the only generated output that depends on scanning procedures, so
 only default-scope runs rebuild it; `kitcn codegen --scope auth|orm` preserves
 the recorded lookup.
 
+For CI, use `bunx kitcn codegen --check --json` to compare kitcn outputs
+without writes, backend codegen, auth sync or bootstrap. Drift exits nonzero.
+Read `created`, `updated`, `deleted` and `unchanged` as repo-relative paths.
+With `--json` alone, codegen still writes files and runs the backend.
+
 Agent command policy:
 
 1. Default to `bunx kitcn dev`.

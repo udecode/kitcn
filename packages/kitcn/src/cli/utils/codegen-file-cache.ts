@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -36,7 +37,44 @@ function isMissingFileError(error: unknown): boolean {
   return code !== undefined && MISSING_FILE_ERROR_CODES.has(code);
 }
 
+// One plan spans the entire command, including any local bootstrap retry.
+export class CodegenPlan {
+  constructor(readonly check: boolean) {}
+  readonly virtual = new Map<string, string>();
+  private readonly original = new Map<string, string | null>();
+  private readonly final = new Map<string, string | null>();
+
+  record(file: string, before: string | null, after: string | null) {
+    const key = path.resolve(file);
+    if (!this.original.has(key)) this.original.set(key, before);
+    this.final.set(key, after);
+    if (after === null) this.virtual.delete(key);
+    else this.virtual.set(key, after);
+  }
+
+  report() {
+    const created: string[] = [],
+      updated: string[] = [],
+      deleted: string[] = [],
+      unchanged: string[] = [];
+    for (const key of [...this.final.keys()].sort()) {
+      const before = this.original.get(key);
+      const after = this.final.get(key);
+      if (before === null && after === null) continue;
+      const file = path.relative(process.cwd(), key).split(path.sep).join('/');
+      if (before === after) unchanged.push(file);
+      else if (before === null) created.push(file);
+      else if (after === null) deleted.push(file);
+      else updated.push(file);
+    }
+    return { created, updated, deleted, unchanged };
+  }
+}
+
+export const codegenPlan = new AsyncLocalStorage<CodegenPlan>();
+
 export function createCodegenFileCache(): CodegenFileCache {
+  const plan = codegenPlan.getStore();
   const contentsByPath = new Map<string, string | null>();
 
   const read = (filePath: string): string | null => {
@@ -61,7 +99,11 @@ export function createCodegenFileCache(): CodegenFileCache {
   };
 
   const write = (filePath: string, content: string): void => {
-    fs.writeFileSync(filePath, content);
+    plan?.record(filePath, read(filePath), content);
+    if (!plan?.check) {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, content);
+    }
     contentsByPath.set(path.resolve(filePath), content);
   };
 
@@ -70,17 +112,28 @@ export function createCodegenFileCache(): CodegenFileCache {
     write,
     writeIfChanged: (filePath, content) => {
       if (read(filePath) === content) {
+        plan?.record(filePath, content, content);
         return false;
       }
       write(filePath, content);
       return true;
     },
     remove: (filePath) => {
-      fs.rmSync(filePath, { force: true });
+      plan?.record(filePath, read(filePath), null);
+      if (!plan?.check) fs.rmSync(filePath, { force: true });
       contentsByPath.set(path.resolve(filePath), null);
     },
     removeDirectory: (dirPath) => {
-      fs.rmSync(dirPath, { force: true, recursive: true });
+      if (plan && fs.existsSync(dirPath)) {
+        for (const entry of fs.readdirSync(dirPath, {
+          recursive: true,
+          withFileTypes: true,
+        })) {
+          if (!entry.isDirectory())
+            plan.record(path.join(entry.parentPath, entry.name), '', null);
+        }
+      }
+      if (!plan?.check) fs.rmSync(dirPath, { force: true, recursive: true });
       const prefix = `${path.resolve(dirPath)}${path.sep}`;
       for (const key of contentsByPath.keys()) {
         if (key.startsWith(prefix)) {
