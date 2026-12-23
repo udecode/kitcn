@@ -323,8 +323,8 @@ const buildLocalPackageExportAliases = (
 };
 
 const ensureServerParserShim = (cwd: string): string => {
-  const shimDir = path.join(cwd, 'node_modules', '.kitcn');
-  const shimPath = path.join(shimDir, 'project-jiti-server-shim.mjs');
+  const shimDir = path.resolve(cwd, 'node_modules', '.kitcn');
+  const shimPath = path.resolve(shimDir, 'project-jiti-server-shim.mjs');
   const plan = codegenPlan.getStore();
   if (plan?.check) {
     plan.virtual.set(shimPath, SERVER_PARSER_SHIM_SOURCE);
@@ -551,7 +551,21 @@ const resolveRequestAlias = (
 // Resolve planned modules before disk so an obsolete server cannot run.
 const virtualSource = (filename: string) => {
   const plan = codegenPlan.getStore();
-  return plan?.check ? plan.virtual.get(filename) : undefined;
+  return plan?.check ? plan.virtual.get(path.resolve(filename)) : undefined;
+};
+
+const resolveVirtualTarget = (
+  specifier: string,
+  parentFile: string | undefined,
+  aliases: Record<string, string>
+): string | undefined => {
+  if (!codegenPlan.getStore()?.check) return;
+  const request = resolveRequestAlias(specifier, aliases);
+  if (!path.isAbsolute(request) && !request.startsWith('.')) return;
+  const target = path.resolve(path.dirname(parentFile ?? ''), request);
+  if (virtualSource(target) !== undefined) return target;
+  const tsTarget = `${target.replace(JAVASCRIPT_SOURCE_EXTENSION_RE, '')}.ts`;
+  if (virtualSource(tsTarget) !== undefined) return tsTarget;
 };
 
 const loadWithMissingModuleFallback = (
@@ -575,16 +589,11 @@ const loadWithMissingModuleFallback = (
       cache: graph.cache,
     });
   };
-  if (graph && codegenPlan.getStore()?.check) {
-    const request = resolveRequestAlias(args[0], aliases);
-    if (path.isAbsolute(request) || request.startsWith('.')) {
-      const target = path.resolve(path.dirname(parentFile ?? ''), request);
-      const filename =
-        virtualSource(target) === undefined
-          ? `${target.replace(JAVASCRIPT_SOURCE_EXTENSION_RE, '')}.ts`
-          : target;
-      const source = virtualSource(filename);
-      if (source !== undefined) return evaluate(filename, source);
+  if (graph) {
+    const virtualTarget = resolveVirtualTarget(args[0], parentFile, aliases);
+    if (virtualTarget !== undefined) {
+      const source = virtualSource(virtualTarget);
+      if (source !== undefined) return evaluate(virtualTarget, source);
     }
   }
   let loadArgs = args;
@@ -846,6 +855,8 @@ export const planProjectGraph = (
   const edges = new Map<string, Set<string>>();
   const opaque = new Set<string>();
   const resolveStatic = (specifier: string, parentFile: string) => {
+    const virtualTarget = resolveVirtualTarget(specifier, parentFile, aliases);
+    if (virtualTarget) return virtualTarget;
     let target: string | undefined;
     try {
       target = jiti.esmResolve(specifier, {
@@ -1155,12 +1166,15 @@ const importProjectGraph = (
         (sharedCache) => {
           const cache: ModuleCache = sharedCache ?? Object.create(null);
           return projectImportGraph.run({ jiti, cache }, () =>
-            jiti.evalModule(fs.readFileSync(filename, 'utf8'), {
-              filename,
-              async: operation === 'import',
-              forceTranspile: true,
-              cache,
-            })
+            jiti.evalModule(
+              virtualSource(filename) ?? fs.readFileSync(filename, 'utf8'),
+              {
+                filename,
+                async: operation === 'import',
+                forceTranspile: true,
+                cache,
+              }
+            )
           );
         },
         operation

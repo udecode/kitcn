@@ -53,10 +53,10 @@ export class CodegenPlan {
   }
 
   report() {
-    const created: string[] = [],
-      updated: string[] = [],
-      deleted: string[] = [],
-      unchanged: string[] = [];
+    const created: string[] = [];
+    const updated: string[] = [];
+    const deleted: string[] = [];
+    const unchanged: string[] = [];
     for (const key of [...this.final.keys()].sort()) {
       const before = this.original.get(key);
       const after = this.final.get(key);
@@ -99,12 +99,13 @@ export function createCodegenFileCache(): CodegenFileCache {
   };
 
   const write = (filePath: string, content: string): void => {
-    plan?.record(filePath, read(filePath), content);
+    const key = path.resolve(filePath);
+    plan?.record(key, read(key), content);
     if (!plan?.check) {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, content);
+      fs.mkdirSync(path.dirname(key), { recursive: true });
+      fs.writeFileSync(key, content);
     }
-    contentsByPath.set(path.resolve(filePath), content);
+    contentsByPath.set(key, content);
   };
 
   return {
@@ -119,24 +120,34 @@ export function createCodegenFileCache(): CodegenFileCache {
       return true;
     },
     remove: (filePath) => {
-      plan?.record(filePath, read(filePath), null);
-      if (!plan?.check) fs.rmSync(filePath, { force: true });
-      contentsByPath.set(path.resolve(filePath), null);
+      const key = path.resolve(filePath);
+      plan?.record(key, read(key), null);
+      if (!plan?.check) fs.rmSync(key, { force: true });
+      contentsByPath.set(key, null);
     },
     removeDirectory: (dirPath) => {
-      if (plan && fs.existsSync(dirPath)) {
-        for (const entry of fs.readdirSync(dirPath, {
+      const resolvedDir = path.resolve(dirPath);
+      const prefix = `${resolvedDir}${path.sep}`;
+      if (plan && fs.existsSync(resolvedDir)) {
+        for (const entry of fs.readdirSync(resolvedDir, {
           recursive: true,
           withFileTypes: true,
         })) {
-          if (!entry.isDirectory())
-            plan.record(path.join(entry.parentPath, entry.name), '', null);
+          if (!entry.isDirectory()) {
+            const entryPath = path.resolve(entry.parentPath, entry.name);
+            plan.record(entryPath, read(entryPath), null);
+            contentsByPath.set(entryPath, null);
+          }
         }
       }
-      if (!plan?.check) fs.rmSync(dirPath, { force: true, recursive: true });
-      const prefix = `${path.resolve(dirPath)}${path.sep}`;
-      for (const key of contentsByPath.keys()) {
+      if (!plan?.check) {
+        fs.rmSync(resolvedDir, { force: true, recursive: true });
+      }
+      for (const [key, cached] of contentsByPath.entries()) {
         if (key.startsWith(prefix)) {
+          if (plan && cached !== null) {
+            plan.record(key, cached, null);
+          }
           contentsByPath.set(key, null);
         }
       }

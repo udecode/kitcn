@@ -485,6 +485,7 @@ Options:
   --check           Check kitcn outputs without writing or running the backend
   --json            Print a single JSON file report
   --config <path>   Config path override
+  --env-file <path> Select an existing Convex deployment
   --debug           Show detailed output`;
 
 export const DEV_HELP_TEXT = `Usage: kitcn dev [options]
@@ -4739,15 +4740,28 @@ export async function runCodegenCli(
   try {
     await codegenPlan.run(plan, async () => {
       if (check) {
-        await withLocalCodegenEnv(
-          params.sharedDir,
-          params.backend ?? params.config.backend,
-          () =>
-            params.generateMetaFn(params.sharedDir, {
-              scope: params.config.codegen.scope ?? 'all',
-              trimSegments: resolveCodegenTrimSegments(params.config),
-              silent: true,
-            })
+        const unsupportedArg = args.find(
+          (arg) => arg !== '--check' && arg !== '--json'
+        );
+        if (unsupportedArg) {
+          throw new Error(
+            `Option "${unsupportedArg}" is not supported with --check.`
+          );
+        }
+        const backend = params.backend ?? params.config.backend;
+        if (backend === 'convex' && params.config.paths.env) {
+          validateConvexEnvHelperPath(
+            getConvexConfig(params.sharedDir).functionsDir,
+            params.config.paths.env
+          );
+        }
+        await withLocalCodegenEnv(params.sharedDir, backend, () =>
+          params.generateMetaFn(params.sharedDir, {
+            debug: !json && params.debug,
+            scope: params.config.codegen.scope ?? 'all',
+            trimSegments: resolveCodegenTrimSegments(params.config),
+            silent: true,
+          })
         );
         return;
       }
@@ -4758,7 +4772,12 @@ export async function runCodegenCli(
         stdio: 'pipe',
       });
       exitCode = result.exitCode;
-      if (exitCode) error = result.stderr || result.stdout;
+      if (exitCode) {
+        const stderr = result.stderr.trim();
+        const stdout = result.stdout.trim();
+        error =
+          stderr || stdout || `Backend codegen exited with code ${exitCode}.`;
+      }
     });
   } catch (cause) {
     if (!json) throw cause;

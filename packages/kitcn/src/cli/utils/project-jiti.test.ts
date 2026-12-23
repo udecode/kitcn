@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { CodegenPlan, codegenPlan } from './codegen-file-cache';
 import {
   createMissingModuleResolver,
   createProjectJiti,
+  planProjectGraph,
   registerMissingModuleFallback,
 } from './project-jiti';
 
@@ -264,5 +266,37 @@ if (diagnostics.length) {
     expect(throwing('#runtime', parentFile)).toBeUndefined();
     expect(throwing('#runtime', parentFile)).toBeUndefined();
     expect(loads).toBe(1);
+  });
+
+  test('planProjectGraph resolves virtual check-mode modules without marking importers opaque', () => {
+    const dir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-project-jiti-'))
+    );
+    const entryFile = path.join(dir, 'todos.ts');
+    const virtualServerFile = path.join(dir, 'generated', 'server.ts');
+    fs.writeFileSync(
+      entryFile,
+      `import { initCRPC } from './generated/server.js';
+export const list = initCRPC;`
+    );
+
+    const plan = new CodegenPlan(true);
+    plan.record(
+      virtualServerFile,
+      null,
+      `import { initCRPC } from 'kitcn/server';
+export { initCRPC };`
+    );
+
+    try {
+      const shareable = codegenPlan.run(plan, () => {
+        const jiti = createProjectJiti(dir);
+        return planProjectGraph(jiti, [entryFile]).isShareable(entryFile);
+      });
+      expect(shareable).toBe(true);
+      expect(fs.existsSync(virtualServerFile)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { force: true, recursive: true });
+    }
   });
 });

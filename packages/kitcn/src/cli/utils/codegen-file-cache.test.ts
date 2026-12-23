@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createCodegenFileCache } from './codegen-file-cache';
+import {
+  CodegenPlan,
+  codegenPlan,
+  createCodegenFileCache,
+} from './codegen-file-cache';
 
 function mkTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kitcn-file-cache-'));
@@ -98,5 +102,40 @@ describe('cli/utils/codegen-file-cache', () => {
 
     expect(fileCache.writeIfChanged(nestedFile, 'runtime')).toBe(true);
     expect(fs.readFileSync(nestedFile, 'utf8')).toBe('runtime');
+  });
+
+  test('check-mode removeDirectory hides removed files from reads and marks identical re-emits unchanged', () => {
+    const dir = fs.realpathSync(mkTempDir());
+    const oldCwd = process.cwd();
+    const pluginsDir = path.join(dir, 'generated', 'plugins');
+    const keptFile = path.join(pluginsDir, 'kept.runtime.ts');
+    const staleFile = path.join(pluginsDir, 'stale.runtime.ts');
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    fs.writeFileSync(keptFile, 'runtime');
+    fs.writeFileSync(staleFile, 'stale');
+
+    const plan = new CodegenPlan(true);
+    try {
+      process.chdir(dir);
+      codegenPlan.run(plan, () => {
+        const fileCache = createCodegenFileCache();
+        fileCache.removeDirectory(pluginsDir);
+
+        expect(fileCache.read(keptFile)).toBeNull();
+        expect(fileCache.read(staleFile)).toBeNull();
+        expect(fileCache.writeIfChanged(keptFile, 'runtime')).toBe(true);
+      });
+
+      expect(plan.report()).toEqual({
+        created: [],
+        updated: [],
+        deleted: ['generated/plugins/stale.runtime.ts'],
+        unchanged: ['generated/plugins/kept.runtime.ts'],
+      });
+      expect(fs.existsSync(staleFile)).toBe(true);
+    } finally {
+      process.chdir(oldCwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

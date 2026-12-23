@@ -1008,7 +1008,7 @@ export function writeRuntimePlaceholder(
   placeholdersDir: string,
   content: string
 ): string {
-  const placeholderFile = path.join(
+  const placeholderFile = path.resolve(
     placeholdersDir,
     `${createHash('sha256').update(content).digest('hex').slice(0, 16)}.ts`
   );

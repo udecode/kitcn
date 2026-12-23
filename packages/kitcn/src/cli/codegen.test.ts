@@ -6726,6 +6726,56 @@ test('codegen checks missing, stale and orphaned files without writes or a backe
     writeFile(server, fresh);
     writeFile(orphan, 'export {};');
     expect(await check()).toMatchObject({ code: 1, deleted: [orphan] });
+    fs.rmSync(orphan, { force: true });
+
+    const stalePlugin = 'convex/generated/plugins/stale.runtime.ts';
+    writeFile(stalePlugin, 'export {};');
+    expect(await check()).toMatchObject({ code: 1, deleted: [stalePlugin] });
+    expect(fs.existsSync(stalePlugin)).toBe(true);
+
+    expect(await handleCodegenCommand(['codegen', '--check'], deps)).toBe(1);
+    expect(output.mock.calls.at(-1)?.[0]).toContain(
+      'Out-of-date kitcn outputs:'
+    );
+    expect(output.mock.calls.at(-1)?.[0]).toContain(stalePlugin);
+    output.mockClear();
+
+    fs.rmSync('convex/generated/plugins', { recursive: true, force: true });
+    expect(await handleCodegenCommand(['codegen', '--check'], deps)).toBe(0);
+    expect(output.mock.calls.at(-1)?.[0]).toBe('Kitcn outputs are up to date.');
+    output.mockClear();
+
+    expect(
+      await handleCodegenCommand(
+        ['codegen', '--check', '--json', '--env-file', '.env.work'],
+        deps
+      )
+    ).toBe(1);
+    expect(report()).toMatchObject({
+      command: 'codegen',
+      mode: 'check',
+      ok: false,
+      error: 'Option "--env-file" is not supported with --check.',
+    });
+
+    const failingExeca = vi.fn(async () => ({
+      exitCode: 1,
+      stdout: '  backend failed on stdout\n',
+      stderr: '   \n',
+    }));
+    expect(
+      await run(['codegen', '--json'], {
+        execa: failingExeca as unknown as RunDeps['execa'],
+        syncEnv,
+      })
+    ).toBe(1);
+    expect(report()).toMatchObject({
+      command: 'codegen',
+      mode: 'write',
+      ok: false,
+      error: 'backend failed on stdout',
+    });
+
     expect(execa).toHaveBeenCalledTimes(1);
   } finally {
     output.mockRestore();
