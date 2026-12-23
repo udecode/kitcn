@@ -1,5 +1,25 @@
 # kitcn
 
+## 0.35.1
+
+### Patch Changes
+
+- [#500](https://github.com/udecode/kitcn/pull/500) [`2270172`](https://github.com/udecode/kitcn/commit/227017248b355eddff211a9ce15efd9ed0aa38b6) Thanks [@EfficiencyCorp](https://github.com/EfficiencyCorp)! - ## Patches
+
+  - Fix `useAuth()` reporting `isAuthenticated: false` on the server render and the first client render under `optimisticAuth` when `initialToken` is an unexpired JWT. The provider now seeds the store as authenticated, so a server-rendered page can render its signed-in tree, auth-bound queries are enabled from the first render, and a `required` mutation fired from a mount effect is no longer refused as `UNAUTHORIZED` before `AuthStateSync`'s first effect. A refused token still closes the gate, an expired token still waits for Convex, and a client that already reported an auth result does not reopen the window.
+
+- [#499](https://github.com/udecode/kitcn/pull/499) [`d6fb668`](https://github.com/udecode/kitcn/commit/d6fb6685cb789952056c96f3dbd94563f59e5aea) Thanks [@EfficiencyCorp](https://github.com/EfficiencyCorp)! - Fix `kitcn codegen` module graph sharing for Convex modules that import other Convex modules or reach import cycles or computed imports, isolating cyclic or opaque closures in their own graph so module side effects never run twice and generated metadata does not depend on read order.
+
+- [#513](https://github.com/udecode/kitcn/pull/513) [`f0133df`](https://github.com/udecode/kitcn/commit/f0133df3be664e948d9d8f3b841c020e523786fc) Thanks [@EfficiencyCorp](https://github.com/EfficiencyCorp)! - ## Features
+
+  - Add an opt-in `skipZodArgsValidation` option to `zCustomQuery`, `zCustomMutation`, and `zCustomAction` (default `false`).
+
+  ## Patches
+
+  - Improve ORM context creation performance on large schemas by initializing query table builders lazily on first access.
+  - Improve server startup and cRPC procedure invocation performance by avoiding redundant callsite stack captures and duplicate Zod argument validation.
+  - Exclude `.vitest.ts` and `.vitest.tsx` files from codegen scans and avoid eager `matchAll` array allocations in `hasPotentialCodegenExports`.
+
 ## 0.35.0
 
 ### Minor Changes
