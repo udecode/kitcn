@@ -1,5 +1,11 @@
 # kitcn
 
+## 0.35.2
+
+### Patch Changes
+
+- [#518](https://github.com/udecode/kitcn/pull/518) [`e8440f3`](https://github.com/udecode/kitcn/commit/e8440f3ab98f481a4ff4bc6a13e03f837363f283) Thanks [@shahmirerror](https://github.com/shahmirerror)! - Add `kitcn codegen --check` for read-only drift detection and `--json` for machine-readable check and write reports.
+
 ## 0.35.1
 
 ### Patch Changes
