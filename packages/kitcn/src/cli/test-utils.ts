@@ -33,7 +33,6 @@ export function createDefaultConfig() {
       migrations: {
         enabled: 'auto' as const,
         wait: true,
-        batchSize: 256,
         pollIntervalMs: 1000,
         timeoutMs: 900_000,
         strict: false,
@@ -58,7 +57,6 @@ export function createDefaultConfig() {
       migrations: {
         enabled: 'auto' as const,
         wait: true,
-        batchSize: 256,
         pollIntervalMs: 1000,
         timeoutMs: 900_000,
         strict: true,

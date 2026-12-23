@@ -233,7 +233,7 @@ convex/lib/             # backend helpers (not deployed as API)
 convex/shared/          # shared types/meta imported by client
 ```
 
-### 3.4 Configure Convex functions path and static codegen
+### 3.4 Configure Convex functions path and codegen
 
 **Create:** `convex.json`
 
@@ -241,11 +241,12 @@ convex/shared/          # shared types/meta imported by client
 {
   "functions": "convex/functions",
   "codegen": {
-    "staticApi": true,
     "staticDataModel": true
   }
 }
 ```
+
+Omit `"staticApi": true` by default so Convex generates dynamic `_generated/api` types with exact TypeScript inference for cRPC procedures (including recursive `JsonValue`, `CRPCWireDate`, and omitted `.output(...)` return types). Only opt into `"staticApi": true` on very large backends where typecheck latency outweighs losing inferred types on `_generated/api` (it widens recursive `JsonValue` and procedures without `.output(...)` to `any`).
 
 ### 3.5 Configure TypeScript aliases and strict function typing
 
@@ -660,6 +661,17 @@ bunx kitcn --backend concave auth jwks --rotate --url http://localhost:3210
 On backend `convex`, `kitcn dev` watches `convex/.env` during a local
 dev session and auto-pushes later edits. Keep `env push` for `--prod`,
 `--rotate`, or explicit repair against an already active deployment.
+Use `kitcn init --yes --env-file .env.work` or `kitcn codegen --env-file .env.work`
+for an existing deployment. When adopting a flat `convex/` functions directory,
+use the recorded `paths.env` for the generated `getEnv.ts` helper. Both commands
+run native read-only codegen and preserve the
+default deployment file. Use a deployment-specific key, a deployment name, or
+a self-hosted URL and admin key. For a named cloud deployment, set
+`CONVEX_ACCOUNT` in the shell or the selected file if the default env files
+select another account.
+With Convex 1.50 or later, `kitcn dev --env-file .env.work` uses the file's
+`CONVEX_DEPLOYMENT` and `CONVEX_ACCOUNT` throughout the session. Restart dev to pick up changes to the target file.
+A shell `CONVEX_ACCOUNT` takes precedence over the file's account.
 Use `env default` when new dev, preview, or production deployments should start
 with the same project-level values.
 Unknown Convex commands pass through `kitcn`, so use `kitcn run --inline-query`

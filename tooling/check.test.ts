@@ -17,7 +17,7 @@ describe('bun check --affected', () => {
       needed([
         'docs/plans/x.md',
         'AGENTS.md',
-        '.agents/rules/verify.mdc',
+        '.agents/skills/verify/SKILL.md',
         '.agents/pstack/land.mjs',
         '.claude/skills/verify/SKILL.md',
       ])

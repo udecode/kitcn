@@ -1,0 +1,32 @@
+{
+  "kitcn-hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd .. && { [ ! -f .agents/pstack/head.mjs ] || node .agents/pstack/head.mjs; } >/dev/null 2>&1; printf '{}'",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "payload=$(cat); cd .. && { [ ! -f .agents/pstack/setup.mjs ] || printf '%s' \"$payload\" | node .agents/pstack/setup.mjs --hook --install 'bun install --frozen-lockfile' --installs node_modules --env .env --env .env.local --env example/.env.local --env example/convex/.env; } >/dev/null 2>&1; printf '{}'",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd .. && { [ ! -f .agents/pstack/guard.mjs ] || node .agents/pstack/guard.mjs; }",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

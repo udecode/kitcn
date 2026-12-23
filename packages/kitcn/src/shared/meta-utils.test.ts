@@ -5,6 +5,7 @@ import {
   getFunctionMeta,
   getFunctionType,
   getHttpRoutes,
+  hasPotentialCodegenExports,
   isValidConvexFile,
 } from './meta-utils';
 
@@ -127,12 +128,53 @@ describe('getHttpRoutes', () => {
 });
 
 describe('isValidConvexFile', () => {
-  it('rejects test and typecheck files from codegen scans', () => {
+  it('rejects test, vitest, and typecheck files from codegen scans', () => {
     expect(isValidConvexFile('todos.ts')).toBe(true);
     expect(isValidConvexFile('todos.test.ts')).toBe(false);
     expect(isValidConvexFile('todos.spec.ts')).toBe(false);
     expect(isValidConvexFile('todos.testing.ts')).toBe(false);
     expect(isValidConvexFile('todos.typecheck.ts')).toBe(false);
+    expect(isValidConvexFile('todos.vitest.ts')).toBe(false);
+    expect(isValidConvexFile('todos.vitest.tsx')).toBe(false);
     expect(isValidConvexFile('nested/users.test.ts')).toBe(false);
+    expect(isValidConvexFile('nested/users.vitest.ts')).toBe(false);
+  });
+});
+
+describe('hasPotentialCodegenExports', () => {
+  it('short-circuits non-procedure modules while matching all codegen export shapes', () => {
+    expect(
+      hasPotentialCodegenExports(
+        'export const helper = () => 42;\nexport const value = "ok";',
+        'helpers.ts'
+      )
+    ).toBe(false);
+    expect(hasPotentialCodegenExports('export default {};', 'http.ts')).toBe(
+      true
+    );
+    expect(
+      hasPotentialCodegenExports(
+        'export const list = { _crpcMeta: { type: "query" } };',
+        'todos.ts'
+      )
+    ).toBe(true);
+    expect(
+      hasPotentialCodegenExports(
+        'export const list = query({ handler: async () => [] });',
+        'todos.ts'
+      )
+    ).toBe(true);
+    expect(
+      hasPotentialCodegenExports(
+        'export const { reset } = orm.api();',
+        'system.ts'
+      )
+    ).toBe(true);
+    expect(
+      hasPotentialCodegenExports(
+        'export const list = publicQuery.input(schema).query(async () => []);',
+        'todos.ts'
+      )
+    ).toBe(true);
   });
 });

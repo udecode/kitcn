@@ -56,7 +56,7 @@ export const migration = defineMigration({
 |-------|------|---------|-------------|
 | `table` | `string` | — | Table to iterate |
 | `migrateOne` | `(ctx, doc) => patch \| void` | — | Per-document transform |
-| `batchSize` | `number` | `128` (runtime) / `256` (CLI) | Docs per batch |
+| `batchSize` | `number` | `128` | Docs per batch; `--migrations-batch-size` or `kitcn.json` migrations `batchSize` overrides it for every step |
 | `writeMode` | `'safe_bypass' \| 'normal'` | `'safe_bypass'` | Bypass or run ORM rules/triggers |
 
 ### `migrateOne` Context
@@ -105,7 +105,6 @@ Config in `kitcn.json`:
     "migrations": {
       "enabled": "auto",
           "wait": true,
-          "batchSize": 256,
           "pollIntervalMs": 1000,
           "timeoutMs": 900000,
           "strict": true,

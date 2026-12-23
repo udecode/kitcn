@@ -50,7 +50,6 @@ const DEFAULT_CONFIG: CliConfig = {
     migrations: {
       enabled: 'auto',
       wait: true,
-      batchSize: 256,
       pollIntervalMs: 1000,
       timeoutMs: 900_000,
       strict: false,
@@ -75,7 +74,6 @@ const DEFAULT_CONFIG: CliConfig = {
     migrations: {
       enabled: 'auto',
       wait: true,
-      batchSize: 256,
       pollIntervalMs: 1000,
       timeoutMs: 900_000,
       strict: true,
@@ -337,7 +335,6 @@ describe('cli/config', () => {
           migrations: {
             enabled: 'off',
             wait: true,
-            batchSize: 256,
             pollIntervalMs: 1000,
             timeoutMs: 900_000,
             strict: true,

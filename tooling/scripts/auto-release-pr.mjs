@@ -15,25 +15,19 @@ const changesetReleaseTypePattern = /:\s*(major|minor|patch)\b/g;
 const versionPackagesTitlePattern = /\bVersion Packages\b/i;
 
 export function hasChangesetFile(files) {
-  return files.some((file) => {
-    const filename = typeof file === 'string' ? file : file.filename;
-
-    return (
-      filename?.startsWith('.changeset/') &&
-      filename.endsWith('.md') &&
-      filename !== '.changeset/README.md'
-    );
-  });
+  return files.some((file) => isChangesetFile(file));
 }
 
 export function getChangesetReleaseType(files) {
-  const releaseTypes = files
-    .filter(isChangesetFile)
-    .flatMap((file) => parseChangesetReleaseTypes(getChangesetContent(file)));
+  const releaseTypes = new Set(
+    files
+      .filter(isChangesetFile)
+      .flatMap((file) => parseChangesetReleaseTypes(getChangesetContent(file)))
+  );
 
-  if (releaseTypes.includes('major')) return 'major';
-  if (releaseTypes.includes('minor')) return 'minor';
-  if (releaseTypes.includes('patch')) return 'patch';
+  if (releaseTypes.has('major')) return 'major';
+  if (releaseTypes.has('minor')) return 'minor';
+  if (releaseTypes.has('patch')) return 'patch';
 
   return null;
 }
@@ -96,11 +90,13 @@ function getAddedPatchContent(patch) {
 
 function isChangesetFile(file) {
   const filename = typeof file === 'string' ? file : file.filename;
+  const status = typeof file === 'string' ? undefined : file.status;
 
   return (
     filename?.startsWith('.changeset/') &&
     filename.endsWith('.md') &&
-    filename !== '.changeset/README.md'
+    filename !== '.changeset/README.md' &&
+    status !== 'removed'
   );
 }
 

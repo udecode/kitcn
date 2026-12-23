@@ -6,6 +6,8 @@
  */
 import {
   actionGeneric,
+  type DefaultFunctionArgs,
+  type FunctionVisibility,
   type GenericActionCtx,
   type GenericDataModel,
   type GenericMutationCtx,
@@ -16,11 +18,15 @@ import {
   internalQueryGeneric,
   mutationGeneric,
   queryGeneric,
+  type RegisteredAction,
+  type RegisteredMutation,
+  type RegisteredQuery,
 } from 'convex/server';
 import { ConvexError } from 'convex/values';
 import * as z from 'zod';
 import {
   type DataTransformerOptions,
+  type EncodeWireDate,
   getTransformer,
 } from '../crpc/transformer';
 import { customCtx } from '../internal/upstream/server/customFunctions';
@@ -113,19 +119,54 @@ type InferMiddlewareInput<T> = T extends UnsetMarker
     ? z.infer<T>
     : unknown;
 
-/**
- * Static-only type hint attached to cRPC exports.
- *
- * Convex validators can widen unsupported types (like Date) to `any`.
- * Codegen can read this hint from `typeof import(...).fn` to recover precise
- * TypeScript input/output types for generated client API refs.
- */
-export type CRPCFunctionTypeHint<TArgs, TReturns> = {
-  readonly __kitcnTypeHint?: {
-    readonly args: TArgs;
-    readonly returns: TReturns;
-  };
-};
+type CoerceDefaultFunctionArgs<T> = 0 extends 1 & T
+  ? DefaultFunctionArgs
+  : [T] extends [DefaultFunctionArgs]
+    ? T
+    : Record<string, never>;
+
+type RegisteredProcedure<
+  TKind extends 'query' | 'mutation' | 'action',
+  TVisibility extends FunctionVisibility,
+  TArgs extends DefaultFunctionArgs,
+  TReturns,
+> = TKind extends 'query'
+  ? RegisteredQuery<TVisibility, TArgs, TReturns>
+  : TKind extends 'mutation'
+    ? RegisteredMutation<TVisibility, TArgs, TReturns>
+    : RegisteredAction<TVisibility, TArgs, TReturns>;
+
+type ProcedureTerminalMethod<
+  TKind extends 'query' | 'mutation' | 'action',
+  TContext,
+  TContextOverrides extends UnsetMarker | object,
+  TInput extends UnsetMarker | z.ZodObject<any>,
+  TClientInput extends UnsetMarker | z.ZodObject<any>,
+  TOutput extends UnsetMarker | z.ZodTypeAny,
+  TVisibility extends FunctionVisibility,
+> = [TOutput] extends [z.ZodTypeAny]
+  ? (
+      handler: (opts: {
+        ctx: Overwrite<TContext, TContextOverrides>;
+        input: InferInput<TInput>;
+      }) => Promise<z.input<TOutput>>
+    ) => RegisteredProcedure<
+      TKind,
+      TVisibility,
+      CoerceDefaultFunctionArgs<EncodeWireDate<InferClientInput<TClientInput>>>,
+      Promise<EncodeWireDate<z.output<TOutput>>>
+    >
+  : <TResult>(
+      handler: (opts: {
+        ctx: Overwrite<TContext, TContextOverrides>;
+        input: InferInput<TInput>;
+      }) => Promise<TResult>
+    ) => RegisteredProcedure<
+      TKind,
+      TVisibility,
+      CoerceDefaultFunctionArgs<EncodeWireDate<InferClientInput<TClientInput>>>,
+      Promise<EncodeWireDate<TResult>>
+    >;
 
 // =============================================================================
 // Types for Configuration
@@ -870,6 +911,11 @@ export class ProcedureBuilder<
     let fn!: Record<string, unknown>;
     fn = customFunction({
       args: typedArgs,
+      // `args` here declares the Convex validator and top-level key set only.
+      // cRPC runs `parseInput` itself below as the single authoritative Zod
+      // parse, so skipping the wire-shape Zod pass avoids a redundant async
+      // parse on every request.
+      skipZodArgsValidation: true,
       // The schema is here to generate the Convex `returns` validator only.
       // cRPC parses `.output()` itself, below, against the value the handler
       // returned; letting the zod layer parse again would re-run transforms on
@@ -962,6 +1008,7 @@ export class QueryProcedureBuilder<
   TClientInput extends UnsetMarker | z.ZodObject<any> = TInput,
   TOutput extends UnsetMarker | z.ZodTypeAny = UnsetMarker,
   TMeta extends object = object,
+  TVisibility extends FunctionVisibility = 'public',
 > extends ProcedureBuilder<
   TBaseCtx,
   TContext,
@@ -997,7 +1044,8 @@ export class QueryProcedureBuilder<
     TInput,
     TClientInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new QueryProcedureBuilder(this._use(middlewareOrBuilder as any));
   }
@@ -1012,7 +1060,8 @@ export class QueryProcedureBuilder<
     TInput,
     TClientInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new QueryProcedureBuilder(this._meta(value));
   }
@@ -1027,7 +1076,8 @@ export class QueryProcedureBuilder<
     TInput,
     TClientInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new QueryProcedureBuilder(this._name(value));
   }
@@ -1042,7 +1092,8 @@ export class QueryProcedureBuilder<
     IntersectIfDefined<TInput, TNewInput>,
     IntersectIfDefined<TClientInput, TNewInput>,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new QueryProcedureBuilder(this._input(schema));
   }
@@ -1080,7 +1131,8 @@ export class QueryProcedureBuilder<
       >;
       splitCursor: z.ZodOptional<z.ZodUnion<[z.ZodString, z.ZodNull]>>;
     }>,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     // Flat pagination schema - user sees the fields at the input top level
     const paginationSchemaWithDefault = z.object({
@@ -1128,30 +1180,28 @@ export class QueryProcedureBuilder<
     TInput,
     TClientInput,
     TNewOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new QueryProcedureBuilder(this._output(schema));
   }
 
   /** Create a query */
-  query<TResult>(
-    handler: (opts: {
-      ctx: Overwrite<TContext, TContextOverrides>;
-      input: InferInput<TInput>;
-    }) => Promise<TOutput extends z.ZodTypeAny ? z.input<TOutput> : TResult>
-  ) {
-    const fn = this._createFunction(
+  readonly query: ProcedureTerminalMethod<
+    'query',
+    TContext,
+    TContextOverrides,
+    TInput,
+    TClientInput,
+    TOutput,
+    TVisibility
+  > = ((handler: any) =>
+    this._createFunction(
       handler,
       this._def.functionConfig.base,
       zCustomQuery,
       'query'
-    );
-    return fn as typeof fn &
-      CRPCFunctionTypeHint<
-        InferClientInput<TClientInput>,
-        TOutput extends z.ZodTypeAny ? z.output<TOutput> : TResult
-      >;
-  }
+    )) as any;
 
   /** Mark as internal - returns chainable builder using internal function */
   internal(): QueryProcedureBuilder<
@@ -1161,7 +1211,8 @@ export class QueryProcedureBuilder<
     TInput,
     TClientInput,
     TOutput,
-    TMeta
+    TMeta,
+    'internal'
   > {
     const internal = this._def.functionConfig.internal;
     if (!internal) {
@@ -1193,6 +1244,7 @@ export class MutationProcedureBuilder<
   TInput extends UnsetMarker | z.ZodObject<any> = UnsetMarker,
   TOutput extends UnsetMarker | z.ZodTypeAny = UnsetMarker,
   TMeta extends object = object,
+  TVisibility extends FunctionVisibility = 'public',
 > extends ProcedureBuilder<
   TBaseCtx,
   TContext,
@@ -1227,7 +1279,8 @@ export class MutationProcedureBuilder<
     Overwrite<TContextOverrides, $ContextOverridesOut>,
     TInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new MutationProcedureBuilder(this._use(middlewareOrBuilder as any));
   }
@@ -1241,7 +1294,8 @@ export class MutationProcedureBuilder<
     TContextOverrides,
     TInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new MutationProcedureBuilder(this._meta(value));
   }
@@ -1255,7 +1309,8 @@ export class MutationProcedureBuilder<
     TContextOverrides,
     TInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new MutationProcedureBuilder(this._name(value));
   }
@@ -1269,7 +1324,8 @@ export class MutationProcedureBuilder<
     TContextOverrides,
     IntersectIfDefined<TInput, TNewInput>,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new MutationProcedureBuilder(this._input(schema));
   }
@@ -1283,30 +1339,28 @@ export class MutationProcedureBuilder<
     TContextOverrides,
     TInput,
     TNewOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new MutationProcedureBuilder(this._output(schema));
   }
 
   /** Create a mutation */
-  mutation<TResult>(
-    handler: (opts: {
-      ctx: Overwrite<TContext, TContextOverrides>;
-      input: InferInput<TInput>;
-    }) => Promise<TOutput extends z.ZodTypeAny ? z.input<TOutput> : TResult>
-  ) {
-    const fn = this._createFunction(
+  readonly mutation: ProcedureTerminalMethod<
+    'mutation',
+    TContext,
+    TContextOverrides,
+    TInput,
+    TInput,
+    TOutput,
+    TVisibility
+  > = ((handler: any) =>
+    this._createFunction(
       handler,
       this._def.functionConfig.base,
       zCustomMutation,
       'mutation'
-    );
-    return fn as typeof fn &
-      CRPCFunctionTypeHint<
-        InferClientInput<TInput>,
-        TOutput extends z.ZodTypeAny ? z.output<TOutput> : TResult
-      >;
-  }
+    )) as any;
 
   /** Mark as internal - returns chainable builder using internal function */
   internal(): MutationProcedureBuilder<
@@ -1315,7 +1369,8 @@ export class MutationProcedureBuilder<
     TContextOverrides,
     TInput,
     TOutput,
-    TMeta
+    TMeta,
+    'internal'
   > {
     const internal = this._def.functionConfig.internal;
     if (!internal) {
@@ -1347,6 +1402,7 @@ export class ActionProcedureBuilder<
   TInput extends UnsetMarker | z.ZodObject<any> = UnsetMarker,
   TOutput extends UnsetMarker | z.ZodTypeAny = UnsetMarker,
   TMeta extends object = object,
+  TVisibility extends FunctionVisibility = 'public',
 > extends ProcedureBuilder<
   TBaseCtx,
   TContext,
@@ -1377,7 +1433,8 @@ export class ActionProcedureBuilder<
     Overwrite<TContextOverrides, $ContextOverridesOut>,
     TInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new ActionProcedureBuilder(this._use(middlewareOrBuilder as any));
   }
@@ -1391,7 +1448,8 @@ export class ActionProcedureBuilder<
     TContextOverrides,
     TInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new ActionProcedureBuilder(this._meta(value));
   }
@@ -1405,7 +1463,8 @@ export class ActionProcedureBuilder<
     TContextOverrides,
     TInput,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new ActionProcedureBuilder(this._name(value));
   }
@@ -1419,7 +1478,8 @@ export class ActionProcedureBuilder<
     TContextOverrides,
     IntersectIfDefined<TInput, TNewInput>,
     TOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new ActionProcedureBuilder(this._input(schema));
   }
@@ -1433,30 +1493,28 @@ export class ActionProcedureBuilder<
     TContextOverrides,
     TInput,
     TNewOutput,
-    TMeta
+    TMeta,
+    TVisibility
   > {
     return new ActionProcedureBuilder(this._output(schema));
   }
 
   /** Create an action */
-  action<TResult>(
-    handler: (opts: {
-      ctx: Overwrite<TContext, TContextOverrides>;
-      input: InferInput<TInput>;
-    }) => Promise<TOutput extends z.ZodTypeAny ? z.input<TOutput> : TResult>
-  ) {
-    const fn = this._createFunction(
+  readonly action: ProcedureTerminalMethod<
+    'action',
+    TContext,
+    TContextOverrides,
+    TInput,
+    TInput,
+    TOutput,
+    TVisibility
+  > = ((handler: any) =>
+    this._createFunction(
       handler,
       this._def.functionConfig.base,
       zCustomAction,
       'action'
-    );
-    return fn as typeof fn &
-      CRPCFunctionTypeHint<
-        InferClientInput<TInput>,
-        TOutput extends z.ZodTypeAny ? z.output<TOutput> : TResult
-      >;
-  }
+    )) as any;
 
   /** Mark as internal - returns chainable builder using internal function */
   internal(): ActionProcedureBuilder<
@@ -1465,7 +1523,8 @@ export class ActionProcedureBuilder<
     TContextOverrides,
     TInput,
     TOutput,
-    TMeta
+    TMeta,
+    'internal'
   > {
     const internal = this._def.functionConfig.internal;
     if (!internal) {

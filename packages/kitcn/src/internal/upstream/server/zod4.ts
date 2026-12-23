@@ -801,6 +801,7 @@ export type CustomBuilder<
     ReturnsZodValidator,
     SkipZodReturnsValidation
   > = any,
+  SkipZodArgsValidation extends boolean = false,
   // Note: this differs from customFunctions.ts b/c we don't need to track
   // the exact args to match the standard builder types. For Zod we don't
   // try to ever pass a custom function as a builder to another custom
@@ -814,7 +815,10 @@ export type CustomBuilder<
         args?: ArgsValidator;
         handler: (
           ctx: Overwrite<InputCtx, CustomCtx>,
-          ...args: ArgsForHandlerType<ArgsOutput<ArgsValidator>, CustomMadeArgs>
+          ...args: ArgsForHandlerType<
+            ArgsForHandler<ArgsValidator, SkipZodArgsValidation>,
+            CustomMadeArgs
+          >
         ) => ReturnValue;
         /**
          * Validates the value returned by the function, and declares the
@@ -831,6 +835,15 @@ export type CustomBuilder<
          */
         skipConvexValidation?: boolean;
         /**
+         * If true, `args` only declares the Convex validator, picks declared
+         * top-level keys, and types the function - the Zod parse is skipped.
+         * The handler receives the schema's *input* type unchanged.
+         *
+         * For callers that already parse arguments themselves. Combined with
+         * `skipConvexValidation`, nothing validates the arguments.
+         */
+        skipZodArgsValidation?: SkipZodArgsValidation;
+        /**
          * If true, `returns` only declares the Convex validator and the return
          * type - the Zod parse is skipped. The handler's value reaches Convex
          * unchanged, so it must already be the schema's *output* type, which
@@ -845,6 +858,7 @@ export type CustomBuilder<
           | 'args'
           | 'handler'
           | 'skipConvexValidation'
+          | 'skipZodArgsValidation'
           | 'skipZodReturnsValidation'
           | 'returns'
           ? never
@@ -899,6 +913,7 @@ function customFnBuilder(
       args,
       handler = fn,
       skipConvexValidation = false,
+      skipZodArgsValidation = false,
       skipZodReturnsValidation = false,
       returns: maybeObject,
       ...extra
@@ -959,24 +974,27 @@ function customFnBuilder(
             extra
           );
           const rawArgs = pickKeys(allArgs, argKeySet);
-          argsSchema ??= z.object(argsValidator);
-          const parsed = await argsSchema.safeParseAsync(rawArgs);
-          if (!parsed.success) {
-            throw new ConvexError({
-              ZodError: JSON.parse(
-                JSON.stringify(parsed.error.issues, null, 2)
-              ) as Value[],
-            });
+          let parsedArgs = rawArgs;
+          if (!skipZodArgsValidation) {
+            argsSchema ??= z.object(argsValidator);
+            const parsed = await argsSchema.safeParseAsync(rawArgs);
+            if (!parsed.success) {
+              throw new ConvexError({
+                ZodError: JSON.parse(
+                  JSON.stringify(parsed.error.issues, null, 2)
+                ) as Value[],
+              });
+            }
+            parsedArgs = parsed.data;
           }
-          const args = parsed.data;
           const finalCtx = { ...ctx, ...added.ctx };
-          const finalArgs = { ...args, ...added.args };
+          const finalArgs = { ...parsedArgs, ...added.args };
           const ret = await handler(finalCtx, finalArgs);
           // We don't catch the error here. It's a developer error and we
           // don't want to risk exposing the unexpected value to the client.
           const result = parseReturns ? await parseReturns(ret) : ret;
           if (added.onSuccess) {
-            await added.onSuccess({ ctx, args, result });
+            await added.onSuccess({ ctx, args: parsedArgs, result });
           }
           return result;
         },
@@ -1067,6 +1085,15 @@ type ArgsOutput<
   : [ArgsValidator] extends [ZodFields]
     ? [zCore.output<zCore.$ZodObject<ArgsValidator, zCore.$strict>>]
     : OneArgArray;
+
+// What the handler receives. Skipping the Zod parse keeps the handler at the
+// schema's input type, matching what the Convex validator accepts on the wire.
+type ArgsForHandler<
+  ArgsValidator extends ZodFields | zCore.$ZodObject<any> | void,
+  SkipZodArgsValidation extends boolean,
+> = SkipZodArgsValidation extends true
+  ? ArgsInput<ArgsValidator>
+  : ArgsOutput<ArgsValidator>;
 
 type Overwrite<T, U> = Omit<T, keyof U> & U;
 type OneArgArray<ArgsObject extends DefaultFunctionArgs = DefaultFunctionArgs> =

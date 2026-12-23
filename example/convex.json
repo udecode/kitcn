@@ -4,7 +4,6 @@
     "nodeVersion": "22"
   },
   "codegen": {
-    "staticApi": true,
     "staticDataModel": true
   },
   "typescriptCompiler": "tsgo",

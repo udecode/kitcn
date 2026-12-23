@@ -158,7 +158,6 @@ By default, deploy is **strict** — it blocks on migration drift and waits for 
     "migrations": {
       "enabled": "auto",
       "wait": true,
-      "batchSize": 256,
       "pollIntervalMs": 1000,
       "timeoutMs": 900000,
       "strict": true,
@@ -301,7 +300,7 @@ defineMigration({
 | `batchSize` | `number` | `128` runtime fallback | Documents per batch |
 | `writeMode` | `'safe_bypass' \| 'normal'` | `'safe_bypass'` | Bypass or run ORM rules and lifecycle triggers |
 
-`migrate up/down` from CLI passes a default batch size from config (`256` unless overridden), so CLI runs will usually use `256` unless you set another value.
+The batch size resolves as `--migrations-batch-size`, then `batchSize` in the `kitcn.json` migrations config, then the step's `batchSize`, then `128`. Leave the config and flag unset so each step keeps its own `batchSize`.
 
 ### `migrateOne` Context
 

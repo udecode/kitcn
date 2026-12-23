@@ -282,11 +282,12 @@ Procedure rules that matter:
 
 Use:
 
-1. `create<Module>Handler(ctx)` in queries/mutations.
-2. `create<Module>Caller(ctx)` in actions/HTTP routes.
+1. `create<Module>Handler(ctx)` in queries/mutations (automatic cRPC wire transform).
+2. `create<Module>Caller(ctx)` in actions/HTTP routes (automatic cRPC wire transform).
 3. `caller.actions.*` for action procedures.
 4. `caller.schedule.*` for scheduled procedures.
 5. Never `ctx.runQuery` / `ctx.runMutation` / `ctx.runAction` for module procedures.
+6. Use native `internal.*` / `api.*` from `./_generated/api` for `cronJobs()`, Workpool, Workflow, and other raw Convex `FunctionReference` APIs (pass inline `encodeWire({...})` and `decodeWire(...)` from `kitcn/server` for `z.date()` payloads; details in `references/features/scheduling.md`).
 
 ### 4) Query Modes (Use The Right One)
 
@@ -412,8 +413,8 @@ Scheduling rules:
 3. Store returned job IDs when cancellation is required.
 4. Scheduling inside actions is not atomic with action failure.
 5. Cron schedules run in UTC.
-6. Use `ctx.scheduler.*` directly only when you must schedule non-procedure `internal.*` functions.
-7. Cron expressions and operational details live in `references/features/scheduling.md`.
+6. Use native `internal.*` from `./_generated/api` for `cronJobs()`, Workpool, Workflow, or raw `ctx.scheduler.*` calls (use inline `encodeWire({...})` / `decodeWire(...)` from `kitcn/server` for `z.date()`).
+7. Cron expressions, raw reference wire dates, and operational details live in `references/features/scheduling.md`.
 
 ### 11) Testing Baseline (High Signal)
 
