@@ -256,10 +256,11 @@ describe('tooling/fixtures', () => {
 
       for (const scope of ['owned', 'full'] as const) {
         writeFileSync(settingsPath, '{"enabledPlugins":{"expo":true}}');
+        writeFileSync(guidancePath, 'Expo guidance.\n');
         stripFixtureComparisonArtifacts(templateDir, templateKey, scope);
         expect(existsSync(settingsPath)).toBe(false);
         expect(readFileSync(commandPath, 'utf8')).toBe('Run tests.\n');
-        expect(readFileSync(guidancePath, 'utf8')).toBe('Expo guidance.\n');
+        expect(existsSync(guidancePath)).toBe(scope === 'full');
       }
 
       writeFileSync(settingsPath, '{"permissions":{}}');
@@ -331,7 +332,7 @@ describe('tooling/fixtures', () => {
     }
   });
 
-  test('normalizeFixtureComparisonPackageJson only scrubs packageManager drift', () => {
+  test('normalizeFixtureComparisonPackageJson ignores upstream dep version churn in owned scope and preserves exact versions in full scope', () => {
     const templateDir = mkdtempSync(
       path.join(tmpdir(), 'kitcn-template-package-manager-')
     );
@@ -341,28 +342,50 @@ describe('tooling/fixtures', () => {
     ) as WorkspacePackageJson;
 
     try {
-      writeFileSync(
-        packageJsonPath,
-        `${JSON.stringify(
-          {
-            name: 'fixture',
-            packageManager: 'bun@0.0.0',
-            scripts: {
-              dev: 'upstream dev',
-            },
-          },
-          null,
-          2
-        )}\n`
-      );
+      const sample = {
+        name: 'fixture',
+        packageManager: 'bun@0.0.0',
+        dependencies: {
+          convex: '1.51.0',
+          kitcn: 'workspace:*',
+          'lucide-react': '^1.94.0',
+          next: '16.5.1',
+        },
+        devDependencies: {
+          prettier: '^3.10.3',
+        },
+        scripts: {
+          dev: 'upstream dev',
+        },
+      };
 
-      normalizeFixtureComparisonPackageJson(templateDir);
+      writeFileSync(packageJsonPath, `${JSON.stringify(sample, null, 2)}\n`);
+      normalizeFixtureComparisonPackageJson(templateDir, 'owned');
 
-      const packageJson = JSON.parse(
+      const ownedJson = JSON.parse(
         readFileSync(packageJsonPath, 'utf8')
       ) as WorkspacePackageJson;
-      expect(packageJson.packageManager).toBe(rootPackageJson.packageManager);
-      expect(packageJson.scripts?.dev).toBe('upstream dev');
+      expect(ownedJson.packageManager).toBe(rootPackageJson.packageManager);
+      expect(ownedJson.dependencies).toEqual({
+        convex: '1.51.0',
+        kitcn: 'workspace:*',
+        'lucide-react': '*',
+        next: '*',
+      });
+      expect(ownedJson.devDependencies).toEqual({
+        prettier: '*',
+      });
+      expect(ownedJson.scripts?.dev).toBe('upstream dev');
+
+      writeFileSync(packageJsonPath, `${JSON.stringify(sample, null, 2)}\n`);
+      normalizeFixtureComparisonPackageJson(templateDir, 'full');
+
+      const fullJson = JSON.parse(
+        readFileSync(packageJsonPath, 'utf8')
+      ) as WorkspacePackageJson;
+      expect(fullJson.packageManager).toBe(rootPackageJson.packageManager);
+      expect(fullJson.dependencies).toEqual(sample.dependencies);
+      expect(fullJson.devDependencies).toEqual(sample.devDependencies);
     } finally {
       rmSync(templateDir, { force: true, recursive: true });
     }

@@ -81,6 +81,21 @@ const VOLATILE_FIXTURE_DEPENDENCY_SPECS = {
   shadcn: 'latest',
 } as const;
 
+const OWNED_FIXTURE_DEPENDENCY_NAMES = new Set([
+  '@better-auth/expo',
+  '@kitcn/resend',
+  '@opentelemetry/api',
+  '@tanstack/react-query',
+  '@tanstack/solid-query',
+  'better-auth',
+  'convex',
+  'hono',
+  'kitcn',
+  'shadcn',
+  'superjson',
+  'zod',
+]);
+
 const VOLATILE_FIXTURE_COMPARISON_DIRS = [
   path.join('components', 'ui'),
   path.join('src', 'components', 'ui'),
@@ -140,7 +155,16 @@ export const stripFixtureComparisonArtifacts = (
 ) => {
   stripFixtureSnapshotArtifacts(directory, templateKey);
 
-  if (scope === 'full' || !SHADCN_TEMPLATE_KEYS.has(templateKey)) {
+  if (scope === 'full') {
+    return;
+  }
+
+  if (TEMPLATE_DEFINITIONS[templateKey].initTemplate === 'expo') {
+    rmSync(path.join(directory, 'AGENTS.md'), { force: true });
+    return;
+  }
+
+  if (!SHADCN_TEMPLATE_KEYS.has(templateKey)) {
     return;
   }
 
@@ -152,7 +176,26 @@ export const stripFixtureComparisonArtifacts = (
   }
 };
 
-export const normalizeFixtureComparisonPackageJson = (directory: string) => {
+const normalizeComparisonDependencyMap = (
+  dependencies: Record<string, string> | undefined,
+  scope: FixtureCheckScope
+) => {
+  if (!dependencies || scope === 'full') {
+    return dependencies;
+  }
+
+  return Object.fromEntries(
+    Object.entries(dependencies).map(([name, version]) => [
+      name,
+      OWNED_FIXTURE_DEPENDENCY_NAMES.has(name) ? version : '*',
+    ])
+  );
+};
+
+export const normalizeFixtureComparisonPackageJson = (
+  directory: string,
+  scope: FixtureCheckScope = DEFAULT_FIXTURE_CHECK_SCOPE
+) => {
   const packageJsonPath = path.join(directory, 'package.json');
   if (!existsSync(packageJsonPath)) {
     return;
@@ -174,9 +217,9 @@ export const normalizeFixtureComparisonPackageJson = (directory: string) => {
   } = packageJson;
 
   writeJson(packageJsonPath, {
-    dependencies,
+    dependencies: normalizeComparisonDependencyMap(dependencies, scope),
     main,
-    devDependencies,
+    devDependencies: normalizeComparisonDependencyMap(devDependencies, scope),
     name,
     packageManager,
     private: isPrivate,
@@ -486,20 +529,14 @@ export const checkTemplate = async (
     );
     normalizeTemplateFn(generatedAppDir, templateKey);
 
+    const scope = params.scope ?? DEFAULT_FIXTURE_CHECK_SCOPE;
     const fixtureDiffDir = path.join(tempRoot, '__fixture__');
     cpSync(fixtureDir, fixtureDiffDir, { recursive: true });
     stripVolatileArtifacts(fixtureDiffDir);
-    normalizeFixtureComparisonPackageJson(fixtureDiffDir);
-    stripFixtureComparisonArtifacts(
-      fixtureDiffDir,
-      templateKey,
-      params.scope ?? DEFAULT_FIXTURE_CHECK_SCOPE
-    );
-    stripFixtureComparisonArtifacts(
-      generatedAppDir,
-      templateKey,
-      params.scope ?? DEFAULT_FIXTURE_CHECK_SCOPE
-    );
+    normalizeFixtureComparisonPackageJson(fixtureDiffDir, scope);
+    normalizeFixtureComparisonPackageJson(generatedAppDir, scope);
+    stripFixtureComparisonArtifacts(fixtureDiffDir, templateKey, scope);
+    stripFixtureComparisonArtifacts(generatedAppDir, templateKey, scope);
 
     const diffCommand = [
       'git',
