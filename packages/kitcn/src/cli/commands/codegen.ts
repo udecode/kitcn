@@ -3,7 +3,7 @@ import {
   type RunDeps,
   resolveConfiguredBackend,
   resolveRunDeps,
-  runConfiguredCodegen,
+  runCodegenCli,
 } from '../backend-core.js';
 import { logger } from '../utils/logger.js';
 
@@ -14,6 +14,8 @@ export const CODEGEN_HELP_TEXT = `Usage: kitcn codegen [options]
 Options:
   --api <dir>       Output directory (default from config)
   --scope <mode>    Generation scope: all | auth | orm
+  --check           Check kitcn outputs without writing or running the backend
+  --json            Print a single JSON file report
   --config <path>   Config path override
   --env-file <path> Select an existing Convex deployment
   --debug           Show detailed output`;
@@ -49,7 +51,7 @@ export const handleCodegenCommand = async (
   });
 
   if (scope) {
-    return runConfiguredCodegen({
+    return runCodegenCli({
       config: {
         ...config,
         codegen: {
@@ -69,7 +71,7 @@ export const handleCodegenCommand = async (
     });
   }
 
-  return runConfiguredCodegen({
+  return runCodegenCli({
     config,
     sharedDir,
     debug,

@@ -227,6 +227,12 @@ lookup. It is the only generated output that depends on scanning procedures, so
 only default-scope runs rebuild it; `kitcn codegen --scope auth|orm` preserves
 the recorded lookup.
 
+For CI, use `bunx kitcn codegen --check --json` to compare kitcn outputs
+without writes, backend codegen, auth sync or bootstrap. Drift exits nonzero.
+Read `created`, `updated`, `deleted`, `unchanged` (repo-relative paths), and
+optional `error`. With `--json` alone, codegen still writes files and runs the
+backend.
+
 Agent command policy:
 
 1. Default to `bunx kitcn dev`.
@@ -248,7 +254,7 @@ bunx kitcn codegen
 
 Codegen runtime rule:
 
-1. `kitcn codegen` still requires a configured Convex deployment.
+1. Write-mode `kitcn codegen` still requires a configured Convex deployment (`--check` runs without one).
 2. If you need a runtime proof without a long-running dev session, use `bunx kitcn verify`.
 3. If you see `Local backend isn't running`, use `bunx kitcn verify` instead of hand-holding a second terminal.
 

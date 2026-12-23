@@ -9,6 +9,7 @@ import {
 } from '../shared/meta-utils';
 import {
   type CodegenFileCache,
+  codegenPlan,
   createCodegenFileCache,
 } from './utils/codegen-file-cache.js';
 import { CRPC_BUILDER_STUB_SOURCE } from './utils/crpc-builder-stub.js';
@@ -877,8 +878,7 @@ function ensureGeneratedSupportPlaceholders(
     getGeneratedMigrationsHelperOutputFile(functionsDir);
   const procedureNamesOutputFile =
     getGeneratedProcedureNamesOutputFile(functionsDir);
-  const generatedDir = path.dirname(serverOutputFile);
-  fs.mkdirSync(generatedDir, { recursive: true });
+
   const includeAuth = options?.includeAuth ?? true;
 
   const existingServerContent = fileCache.read(serverOutputFile);
@@ -1008,10 +1008,15 @@ export function writeRuntimePlaceholder(
   placeholdersDir: string,
   content: string
 ): string {
-  const placeholderFile = path.join(
+  const placeholderFile = path.resolve(
     placeholdersDir,
     `${createHash('sha256').update(content).digest('hex').slice(0, 16)}.ts`
   );
+  const plan = codegenPlan.getStore();
+  if (plan?.check) {
+    plan.virtual.set(placeholderFile, content);
+    return placeholderFile;
+  }
   if (fs.existsSync(placeholderFile)) {
     return placeholderFile;
   }
@@ -2867,18 +2872,9 @@ export type ApiOutputs = inferApiOutputs<Api>;
 ${optionalTypeExports}
 `;
 
-    const outputDirname = path.dirname(outputFile);
-    if (!fs.existsSync(outputDirname)) {
-      fs.mkdirSync(outputDirname, { recursive: true });
-    }
     fileCache.writeIfChanged(outputFile, output);
   } else {
     fileCache.remove(outputFile);
-  }
-
-  const generatedOutputDirname = path.dirname(serverOutputFile);
-  if (!fs.existsSync(generatedOutputDirname)) {
-    fs.mkdirSync(generatedOutputDirname, { recursive: true });
   }
 
   // A no-op when the pre-parse emit above already ran; this is what replaces
@@ -2982,7 +2978,7 @@ ${optionalTypeExports}
       runtimeExportNames,
       useStaticApi
     );
-    fs.mkdirSync(path.dirname(runtimeOutputFile), { recursive: true });
+
     fileCache.writeIfChanged(runtimeOutputFile, runtimeOutput);
     runtimeOutputFiles.push(runtimeOutputFile);
   }

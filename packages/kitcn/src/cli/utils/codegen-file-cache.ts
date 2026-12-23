@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -36,7 +37,44 @@ function isMissingFileError(error: unknown): boolean {
   return code !== undefined && MISSING_FILE_ERROR_CODES.has(code);
 }
 
+// One plan spans the entire command, including any local bootstrap retry.
+export class CodegenPlan {
+  constructor(readonly check: boolean) {}
+  readonly virtual = new Map<string, string>();
+  private readonly original = new Map<string, string | null>();
+  private readonly final = new Map<string, string | null>();
+
+  record(file: string, before: string | null, after: string | null) {
+    const key = path.resolve(file);
+    if (!this.original.has(key)) this.original.set(key, before);
+    this.final.set(key, after);
+    if (after === null) this.virtual.delete(key);
+    else this.virtual.set(key, after);
+  }
+
+  report() {
+    const created: string[] = [];
+    const updated: string[] = [];
+    const deleted: string[] = [];
+    const unchanged: string[] = [];
+    for (const key of [...this.final.keys()].sort()) {
+      const before = this.original.get(key);
+      const after = this.final.get(key);
+      if (before === null && after === null) continue;
+      const file = path.relative(process.cwd(), key).split(path.sep).join('/');
+      if (before === after) unchanged.push(file);
+      else if (before === null) created.push(file);
+      else if (after === null) deleted.push(file);
+      else updated.push(file);
+    }
+    return { created, updated, deleted, unchanged };
+  }
+}
+
+export const codegenPlan = new AsyncLocalStorage<CodegenPlan>();
+
 export function createCodegenFileCache(): CodegenFileCache {
+  const plan = codegenPlan.getStore();
   const contentsByPath = new Map<string, string | null>();
 
   const read = (filePath: string): string | null => {
@@ -61,8 +99,13 @@ export function createCodegenFileCache(): CodegenFileCache {
   };
 
   const write = (filePath: string, content: string): void => {
-    fs.writeFileSync(filePath, content);
-    contentsByPath.set(path.resolve(filePath), content);
+    const key = path.resolve(filePath);
+    plan?.record(key, read(key), content);
+    if (!plan?.check) {
+      fs.mkdirSync(path.dirname(key), { recursive: true });
+      fs.writeFileSync(key, content);
+    }
+    contentsByPath.set(key, content);
   };
 
   return {
@@ -70,20 +113,41 @@ export function createCodegenFileCache(): CodegenFileCache {
     write,
     writeIfChanged: (filePath, content) => {
       if (read(filePath) === content) {
+        plan?.record(filePath, content, content);
         return false;
       }
       write(filePath, content);
       return true;
     },
     remove: (filePath) => {
-      fs.rmSync(filePath, { force: true });
-      contentsByPath.set(path.resolve(filePath), null);
+      const key = path.resolve(filePath);
+      plan?.record(key, read(key), null);
+      if (!plan?.check) fs.rmSync(key, { force: true });
+      contentsByPath.set(key, null);
     },
     removeDirectory: (dirPath) => {
-      fs.rmSync(dirPath, { force: true, recursive: true });
-      const prefix = `${path.resolve(dirPath)}${path.sep}`;
-      for (const key of contentsByPath.keys()) {
+      const resolvedDir = path.resolve(dirPath);
+      const prefix = `${resolvedDir}${path.sep}`;
+      if (plan && fs.existsSync(resolvedDir)) {
+        for (const entry of fs.readdirSync(resolvedDir, {
+          recursive: true,
+          withFileTypes: true,
+        })) {
+          if (!entry.isDirectory()) {
+            const entryPath = path.resolve(entry.parentPath, entry.name);
+            plan.record(entryPath, read(entryPath), null);
+            contentsByPath.set(entryPath, null);
+          }
+        }
+      }
+      if (!plan?.check) {
+        fs.rmSync(resolvedDir, { force: true, recursive: true });
+      }
+      for (const [key, cached] of contentsByPath.entries()) {
         if (key.startsWith(prefix)) {
+          if (plan && cached !== null) {
+            plan.record(key, cached, null);
+          }
           contentsByPath.set(key, null);
         }
       }

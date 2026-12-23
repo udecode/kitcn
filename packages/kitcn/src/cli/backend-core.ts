@@ -148,6 +148,7 @@ import {
   INIT_TEMPLATE_DEPENDENCY_INSTALL_SPECS,
   resolveScaffoldInstallSpec,
 } from './supported-dependencies.js';
+import { CodegenPlan, codegenPlan } from './utils/codegen-file-cache.js';
 
 export { resolveScaffoldInstallSpec } from './supported-dependencies.js';
 
@@ -481,7 +482,10 @@ const CODEGEN_HELP_TEXT = `Usage: kitcn codegen [options]
 Options:
   --api <dir>       Output directory (default from config)
   --scope <mode>    Generation scope: all | auth | orm
+  --check           Check kitcn outputs without writing or running the backend
+  --json            Print a single JSON file report
   --config <path>   Config path override
+  --env-file <path> Select an existing Convex deployment
   --debug           Show detailed output`;
 
 export const DEV_HELP_TEXT = `Usage: kitcn dev [options]
@@ -4708,6 +4712,101 @@ function resolveTemplateInitCodegenArgs(
   return undefined;
 }
 
+export async function runCodegenCli(
+  params: Parameters<typeof runConfiguredCodegen>[0]
+) {
+  const args = params.additionalConvexArgs ?? [];
+  const check = args.includes('--check');
+  const json = args.includes('--json');
+  if (!check && !json) return runConfiguredCodegen(params);
+
+  const plan = new CodegenPlan(check);
+  // Imported application modules can log during evaluation. Reserve stdout for the report.
+  const originalConsole = {
+    log: console.log,
+    info: console.info,
+    debug: console.debug,
+  };
+  if (json) {
+    const diagnostic = console.error.bind(console);
+    Object.assign(console, {
+      log: diagnostic,
+      info: diagnostic,
+      debug: diagnostic,
+    });
+  }
+  let exitCode = 0;
+  let error: string | undefined;
+  try {
+    await codegenPlan.run(plan, async () => {
+      if (check) {
+        const unsupportedArg = args.find(
+          (arg) => arg !== '--check' && arg !== '--json'
+        );
+        if (unsupportedArg) {
+          throw new Error(
+            `Option "${unsupportedArg}" is not supported with --check.`
+          );
+        }
+        const backend = params.backend ?? params.config.backend;
+        if (backend === 'convex' && params.config.paths.env) {
+          validateConvexEnvHelperPath(
+            getConvexConfig(params.sharedDir).functionsDir,
+            params.config.paths.env
+          );
+        }
+        await withLocalCodegenEnv(params.sharedDir, backend, () =>
+          params.generateMetaFn(params.sharedDir, {
+            debug: !json && params.debug,
+            scope: params.config.codegen.scope ?? 'all',
+            trimSegments: resolveCodegenTrimSegments(params.config),
+            silent: true,
+          })
+        );
+        return;
+      }
+      const result = await runConfiguredCodegenDetailed({
+        ...params,
+        debug: false,
+        additionalConvexArgs: args.filter((arg) => arg !== '--json'),
+        stdio: 'pipe',
+      });
+      exitCode = result.exitCode;
+      if (exitCode) {
+        const stderr = result.stderr.trim();
+        const stdout = result.stdout.trim();
+        error =
+          stderr || stdout || `Backend codegen exited with code ${exitCode}.`;
+      }
+    });
+  } catch (cause) {
+    if (!json) throw cause;
+    error = cause instanceof Error ? cause.message : String(cause);
+    exitCode = 1;
+  } finally {
+    if (json) Object.assign(console, originalConsole);
+  }
+  const files = plan.report();
+  const drift = [...files.created, ...files.updated, ...files.deleted];
+  if (check && drift.length) exitCode = 1;
+  if (json) {
+    logger.write(
+      JSON.stringify({
+        command: 'codegen',
+        mode: check ? 'check' : 'write',
+        ok: exitCode === 0,
+        ...files,
+        error,
+      })
+    );
+  } else if (drift.length) {
+    logger.write(`Out-of-date kitcn outputs:\n${drift.join('\n')}`);
+  } else {
+    logger.write('Kitcn outputs are up to date.');
+  }
+  return exitCode;
+}
+
 export async function runConfiguredCodegen(params: {
   config: ReturnType<typeof loadCliConfig>;
   sharedDir: string;
@@ -4834,6 +4933,7 @@ export async function runConfiguredCodegenDetailed(params: {
     resolvedRuntimeAdapter.publicName,
     async () => {
       await generateMetaFn(sharedDir, {
+        ...(codegenPlan.getStore() ? { silent: true } : {}),
         debug,
         scope: scope ?? 'all',
         trimSegments,
@@ -7672,7 +7772,7 @@ export async function run(
           scope,
         },
       };
-      return runConfiguredCodegen({
+      return runCodegenCli({
         config: scopedConfig,
         sharedDir,
         debug,
@@ -7685,7 +7785,7 @@ export async function run(
         backend: getBackend(),
       });
     }
-    return runConfiguredCodegen({
+    return runCodegenCli({
       config,
       sharedDir,
       debug,

@@ -88,10 +88,23 @@ For an existing Convex deployment, run `npx kitcn codegen --env-file .env.work`.
 Put the intended deployment selector in the file. kitcn uses native codegen,
 preserves the project's default target, and returns any codegen error directly.
 
+For CI, run `npx kitcn codegen --check --json`. The check compares kitcn's
+shared API and generated support files in memory. It skips backend codegen,
+local bootstrap and auth sync. It exits zero when clean and nonzero for missing,
+stale or obsolete files, including files removed by the selected scope.
+
+`--json` prints one object with `command`, `mode` (`check` or `write`), `ok`,
+repo-relative POSIX path lists named `created`, `updated`, `deleted` and `unchanged`,
+and an optional `error` string when generation or backend codegen fails.
+In check mode the lists describe planned changes. Without `--check`, generation
+still writes files and runs the selected backend.
+
 Options:
 
 | Flag | Description |
 |------|-------------|
+| `--check` | Report kitcn output drift without writing files or running the backend |
+| `--json` | Print a machine-readable file report |
 | `--api <dir>` | Output directory (default: `convex/shared`) |
 | `--backend <convex\|concave>` | Backend CLI to drive |
 | `--scope <all\|auth\|orm>` | Generation scope (default: `all`) |

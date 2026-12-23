@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Jiti, JitiOptions, ModuleCache } from 'jiti';
+import { codegenPlan } from './codegen-file-cache.js';
 import { CRPC_BUILDER_STUB_SOURCE } from './crpc-builder-stub.js';
 import { loadBabelParser, loadJiti } from './lazy-deps.js';
 
@@ -322,8 +323,13 @@ const buildLocalPackageExportAliases = (
 };
 
 const ensureServerParserShim = (cwd: string): string => {
-  const shimDir = path.join(cwd, 'node_modules', '.kitcn');
-  const shimPath = path.join(shimDir, 'project-jiti-server-shim.mjs');
+  const shimDir = path.resolve(cwd, 'node_modules', '.kitcn');
+  const shimPath = path.resolve(shimDir, 'project-jiti-server-shim.mjs');
+  const plan = codegenPlan.getStore();
+  if (plan?.check) {
+    plan.virtual.set(shimPath, SERVER_PARSER_SHIM_SOURCE);
+    return shimPath;
+  }
   fs.mkdirSync(shimDir, { recursive: true });
   if (
     !fs.existsSync(shimPath) ||
@@ -542,6 +548,26 @@ const resolveRequestAlias = (
   return request.startsWith('file:') ? fileURLToPath(request) : request;
 };
 
+// Resolve planned modules before disk so an obsolete server cannot run.
+const virtualSource = (filename: string) => {
+  const plan = codegenPlan.getStore();
+  return plan?.check ? plan.virtual.get(path.resolve(filename)) : undefined;
+};
+
+const resolveVirtualTarget = (
+  specifier: string,
+  parentFile: string | undefined,
+  aliases: Record<string, string>
+): string | undefined => {
+  if (!codegenPlan.getStore()?.check) return;
+  const request = resolveRequestAlias(specifier, aliases);
+  if (!path.isAbsolute(request) && !request.startsWith('.')) return;
+  const target = path.resolve(path.dirname(parentFile ?? ''), request);
+  if (virtualSource(target) !== undefined) return target;
+  const tsTarget = `${target.replace(JAVASCRIPT_SOURCE_EXTENSION_RE, '')}.ts`;
+  if (virtualSource(tsTarget) !== undefined) return tsTarget;
+};
+
 const loadWithMissingModuleFallback = (
   load: ModuleLoad,
   resolve: ModuleResolver,
@@ -551,6 +577,25 @@ const loadWithMissingModuleFallback = (
   operation: ModuleOperation
 ) => {
   let resolved: string | undefined;
+  const graph = projectImportGraph.getStore();
+  const evaluate = (filename: string, source: string) => {
+    if (operation === 'resolve') return filename;
+    const cached = graph?.cache[filename];
+    if (cached) return cached.exports;
+    return graph?.jiti.evalModule(source, {
+      filename,
+      async: operation === 'import',
+      forceTranspile: true,
+      cache: graph.cache,
+    });
+  };
+  if (graph) {
+    const virtualTarget = resolveVirtualTarget(args[0], parentFile, aliases);
+    if (virtualTarget !== undefined) {
+      const source = virtualSource(virtualTarget);
+      if (source !== undefined) return evaluate(virtualTarget, source);
+    }
+  }
   let loadArgs = args;
   try {
     resolved = resolve(...args);
@@ -563,6 +608,8 @@ const loadWithMissingModuleFallback = (
     for (const fallback of missingModuleFallbacks) {
       const target = fallback(normalizedRequest, parentFile);
       if (target) {
+        const source = virtualSource(target);
+        if (graph && source !== undefined) return evaluate(target, source);
         loadArgs = [target, ...rest];
         resolved = resolve(...loadArgs);
         break;
@@ -579,7 +626,6 @@ const loadWithMissingModuleFallback = (
   const filename = resolved.startsWith('file:')
     ? fileURLToPath(resolved)
     : resolved;
-  const graph = projectImportGraph.getStore();
   if (
     graph &&
     isProjectSource(filename) &&
@@ -695,12 +741,15 @@ const scanStaticImports = (filename: string): StaticImports => {
       : TS_SOURCE_RE.test(filename)
         ? ['typescript']
         : ['jsx'];
-    program = loadBabelParser().parse(fs.readFileSync(filename, 'utf8'), {
-      sourceType: 'unambiguous',
-      plugins,
-      allowReturnOutsideFunction: true,
-      allowAwaitOutsideFunction: true,
-    }).program;
+    program = loadBabelParser().parse(
+      virtualSource(filename) ?? fs.readFileSync(filename, 'utf8'),
+      {
+        sourceType: 'unambiguous',
+        plugins,
+        allowReturnOutsideFunction: true,
+        allowAwaitOutsideFunction: true,
+      }
+    ).program;
   } catch {
     return { specifiers: [], opaque: true };
   }
@@ -806,6 +855,8 @@ export const planProjectGraph = (
   const edges = new Map<string, Set<string>>();
   const opaque = new Set<string>();
   const resolveStatic = (specifier: string, parentFile: string) => {
+    const virtualTarget = resolveVirtualTarget(specifier, parentFile, aliases);
+    if (virtualTarget) return virtualTarget;
     let target: string | undefined;
     try {
       target = jiti.esmResolve(specifier, {
@@ -1115,12 +1166,15 @@ const importProjectGraph = (
         (sharedCache) => {
           const cache: ModuleCache = sharedCache ?? Object.create(null);
           return projectImportGraph.run({ jiti, cache }, () =>
-            jiti.evalModule(fs.readFileSync(filename, 'utf8'), {
-              filename,
-              async: operation === 'import',
-              forceTranspile: true,
-              cache,
-            })
+            jiti.evalModule(
+              virtualSource(filename) ?? fs.readFileSync(filename, 'utf8'),
+              {
+                filename,
+                async: operation === 'import',
+                forceTranspile: true,
+                cache,
+              }
+            )
           );
         },
         operation
@@ -1303,7 +1357,9 @@ export const createProjectJiti = (cwd = process.cwd()) => {
     .digest('hex');
   const jiti = loadJiti().createJiti(cwd, {
     ...options,
-    fsCache: path.join(tmpdir(), 'kitcn-project-jiti', transformNamespace),
+    fsCache: codegenPlan.getStore()?.check
+      ? false
+      : path.join(tmpdir(), 'kitcn-project-jiti', transformNamespace),
     transform: missingModuleTransform(options, (input) =>
       transformer.transform(input)
     ),
@@ -1319,6 +1375,14 @@ export const createProjectJiti = (cwd = process.cwd()) => {
       ),
     jiti,
     {
+      evalModule(source: string, options?: Parameters<Jiti['evalModule']>[1]) {
+        if (!codegenPlan.getStore()?.check)
+          return jiti.evalModule(source, options);
+        return projectImportGraph.run(
+          { jiti, cache: options?.cache ?? Object.create(null) },
+          () => jiti.evalModule(source, options)
+        );
+      },
       async import<T = unknown>(...args: ModuleRequest): Promise<T> {
         const result = await importProjectGraph(
           jiti,
